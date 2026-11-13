@@ -1,6 +1,7 @@
 // Translates and levels sentences through Pi, checkpointing to data/llm.sqlite.
 // Resumable: never-translated sentences go first, then (with --keep-models) rows from any other model are redone.
-// Stops at the weekly meter: 97% of ChatGPT's for openai/* models, 70% of Claude's for claude-code/* models.
+// openai/* runs log the ChatGPT weekly meter but never stop on it (Hanif allows the bonus credits); claude-code/* runs stop
+// at 70% of the Claude weekly meter. Every run stops on a hard provider refusal, and run.sh resumes it 6 hours later.
 // Usage: bun pipeline/translate.ts [--model openai/gpt-6.1-sol] [--thinking medium] [--fast] [--keep-models a,b]
 //          [--episodes 1,2] [--max-batches N] [--concurrency N]
 import { Database } from 'bun:sqlite';
@@ -16,9 +17,8 @@ const THINKING = arg('--thinking') ?? 'medium';
 const FAST = process.argv.includes('--fast'); // OpenAI priority tier via pipeline/fast-tier.ts (about 2x plan usage)
 const OPENAI = MODEL.startsWith('openai/');
 const BATCH = 120;
-// ChatGPT: Hanif allows the whole week, but stop below 100% so nothing bills the account's paid credits
-// (6 batches in flight can overshoot by about a point). run.sh resumes after the weekly reset.
-const USAGE_STOP = OPENAI ? 0.97 : 0.70;
+const USAGE_STOP = 0.70; // Claude weekly meter only
+const REFUSAL = /rate.?limit|usage.?limit|credits|quota|billing|payment|\b402\b|\b429\b|overloaded/i;
 // Sol runs have no claude child process (about 200 MB per Pi run instead of much more), so they can run 6 at a time.
 const maxConcurrency = OPENAI ? 6 : 3;
 const concurrency = Math.min(maxConcurrency, Number(arg('--concurrency') ?? maxConcurrency));
@@ -52,21 +52,20 @@ async function chatgptUsage(): Promise<number> {
   if (!res.ok) throw new Error(`ChatGPT usage HTTP ${res.status}`);
   return parseChatgptUsage(await res.json());
 }
-// Fails closed: an unreadable meter counts as a stop, so a long run can't silently spend paid credits.
-async function meter(): Promise<number> {
-  try { return await chatgptUsage(); } catch { await Bun.sleep(5000); return chatgptUsage(); }
+// Informational only: an unreadable meter logs null.
+async function meter(): Promise<number | null> {
+  try { return await chatgptUsage(); } catch (e) { console.log(`ChatGPT meter unreadable: ${String(e).slice(0, 200)}`); return null; }
 }
 
 if (batches.length) {
   if (OPENAI) {
-    const u = await meter().catch(e => { console.log(`STOPPED before start: ${String(e).slice(0, 200)}`); process.exit(1); });
-    console.log(`ChatGPT weekly usage ${u}`);
-    if (u >= USAGE_STOP) { console.log(`STOPPED before start: ChatGPT weekly usage ${u} >= ${USAGE_STOP}`); process.exit(0); }
+    console.log(`ChatGPT weekly usage ${await meter()}`);
   }
-  // One tiny call: checks Claude's meter, and that an openai/* id really reached the ChatGPT-plan provider (not OpenRouter).
+  // One tiny call: checks Claude's meter (and a provider refusal), and that an openai/* id really reached the ChatGPT-plan provider (not OpenRouter).
   const probe = await runPi('Reply with []');
   if (OPENAI && probe.provider !== 'openai') { console.log(`STOPPED before start: provider is ${probe.provider ?? 'unknown'}, not openai ${probe.error ?? ''}`); process.exit(1); }
-  if (probe.usage != null && probe.usage >= USAGE_STOP) { console.log(`STOPPED before start: weekly usage ${probe.usage} >= ${USAGE_STOP}`); process.exit(0); }
+  if (probe.error && REFUSAL.test(probe.error)) { console.log(`STOPPED before start: provider refused: ${probe.error.slice(0, 200)}`); process.exit(0); }
+  if (!OPENAI && probe.usage != null && probe.usage >= USAGE_STOP) { console.log(`STOPPED before start: weekly usage ${probe.usage} >= ${USAGE_STOP}`); process.exit(0); }
 }
 
 const insert = db.prepare('INSERT OR REPLACE INTO results VALUES (?,?,?,?,?,?,?,?)');
@@ -111,11 +110,11 @@ async function worker() {
       } catch (e) { error = String(e).slice(0, 300); }
     }
     const secs = ((Date.now() - t0) / 1000).toFixed(0);
-    if (OPENAI && !stop) r.usage = await meter().catch(e => { stop = `ChatGPT meter unreadable: ${String(e).slice(0, 200)}`; return null; });
+    if (OPENAI) r.usage = await meter();
     db.run('INSERT INTO runs VALUES (?,?,?,?,?,?,?)', [b.name, new Date().toISOString(), error ? 0 : 1, got, b.items.length, r.usage, error || null]);
     console.log(`${b.name} ${got}/${b.items.length} ${secs}s usage=${r.usage} model=${MODEL} provider=${r.provider} tokens=${JSON.stringify(r.tokens ?? null)}${error ? ' ERROR ' + error.slice(0, 200) : ''}`);
-    if (r.usage != null && r.usage >= USAGE_STOP) stop = `weekly usage ${r.usage} >= ${USAGE_STOP} after ${b.name}`;
-    if (/rate.?limit|usage credits|429|overloaded/i.test(error)) stop = `provider refused: ${error.slice(0, 200)}`;
+    if (!OPENAI && r.usage != null && r.usage >= USAGE_STOP) stop = `weekly usage ${r.usage} >= ${USAGE_STOP} after ${b.name}`;
+    if (REFUSAL.test(error)) stop = `provider refused: ${error.slice(0, 200)}`;
   }
 }
 await Promise.all(Array.from({ length: concurrency }, worker));
