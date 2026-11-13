@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f2421">
+<title>Cümle</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon.svg">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1>Cümle</h1>
+  <span id="stats"></span>
+  <button id="filters-toggle" aria-expanded="false" aria-controls="filters">Filters</button>
+</header>
+<form id="filters" hidden>
+  <fieldset><legend>Level</legend><div id="levels" class="chips"></div></fieldset>
+  <fieldset><legend>Type</legend><div id="types" class="chips"></div></fieldset>
+  <label>Episode <select id="ep"><option value="">All episodes</option></select></label>
+  <label>Length <select id="len">
+    <option value="">Any length</option><option value="short">Short (1–4 words)</option>
+    <option value="medium">Medium (5–9 words)</option><option value="long">Long (10+ words)</option>
+  </select></label>
+  <button type="submit">Apply</button>
+</form>
+<main>
+  <article id="card" aria-live="polite">
+    <p class="loading">Loading…</p>
+  </article>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>

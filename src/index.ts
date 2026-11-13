@@ -1,0 +1,30 @@
+import { Hono } from 'hono';
+import { accessAllowed, isLocal } from './auth';
+import { api } from './api';
+import type { AppEnv } from './env';
+
+const HOST = 'cumle.hanifcarroll.com';
+const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+
+const app = new Hono<AppEnv>();
+app.use('*', async (c, next) => {
+  const url = new URL(c.req.url);
+  if (url.hostname !== HOST && !isLocal(url.hostname)) return c.notFound();
+  if (!(await accessAllowed(c.req.raw, c.env))) return c.json({ error: 'access_required' }, 403);
+  if (!['GET', 'HEAD'].includes(c.req.method) && c.req.header('Origin') && c.req.header('Origin') !== url.origin) return c.json({ error: 'invalid_origin' }, 403);
+  if (Number(c.req.header('Content-Length') ?? 0) > 10_000) return c.json({ error: 'body_too_large' }, 413);
+  await next();
+  c.header('X-Content-Type-Options', 'nosniff');
+  c.header('Referrer-Policy', 'no-referrer');
+});
+app.use('/api/*', async (c, next) => { await next(); c.header('Cache-Control', 'private, no-store'); });
+app.route('/api', api);
+app.all('/api/*', c => c.json({ error: 'not_found' }, 404));
+app.get('*', async c => {
+  const res = await c.env.ASSETS.fetch(c.req.raw);
+  const headers = new Headers(res.headers);
+  headers.set('Cache-Control', 'private, no-cache');
+  headers.set('Content-Security-Policy', CSP);
+  return new Response(res.body, { status: res.status, headers });
+});
+export default app;

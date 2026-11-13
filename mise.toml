@@ -1,0 +1,4 @@
+# Local toolchain (https://mise.jdx.dev). CI reads the same versions; tests/versions.test.ts guards drift.
+[tools]
+bun = "1.3.14"
+node = "24.18.0"
