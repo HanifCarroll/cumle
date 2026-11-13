@@ -22,7 +22,7 @@ const usedToday = (db.query('SELECT COALESCE(SUM(rows),0) n FROM upload_log WHER
 type S = { id: number; tr: string; words: number; occ: [number, number, number][] };
 const sentences: S[] = readFileSync('data/sentences.jsonl', 'utf8').trim().split('\n').map(l => JSON.parse(l));
 
-const rows: { id: number; values: (string | number)[]; hash: string }[] = [];
+const rows: { id: number; values: (string | number)[]; hash: string; changed: boolean; level: string; type: string; eps: number[] }[] = [];
 const levels: Record<string, number> = {}, types: Record<string, number> = {}, episodes: Record<number, number> = {};
 for (const s of sentences) {
   const r = results.get(s.id);
@@ -32,30 +32,36 @@ for (const s of sentences) {
   const eps = [...new Set(s.occ.map(o => o[0]))].sort((a, b) => a - b);
   const values = [s.id, s.tr, r.literal, r.colloquial, r.level, r.type, s.words, s.occ.length, JSON.stringify(eps), JSON.stringify(s.occ.slice(0, 20))];
   const hash = new Bun.CryptoHasher('sha1').update(JSON.stringify(values)).digest('hex');
-  levels[r.level] = (levels[r.level] ?? 0) + 1;
-  types[r.type] = (types[r.type] ?? 0) + 1;
-  for (const e of eps) episodes[e] = (episodes[e] ?? 0) + 1;
-  if (uploaded.get(s.id) !== hash) rows.push({ id: s.id, values, hash });
+  rows.push({ id: s.id, values, hash, changed: uploaded.get(s.id) !== hash, level: r.level, type: r.type, eps });
 }
 const budget = Math.max(0, MAX_ROWS - usedToday - 10);
-const batch = rows.slice(0, budget);
+const changed = rows.filter(r => r.changed);
+const batch = changed.slice(0, budget);
+// Meta counts only rows that will be in D1 after this upload (a redone row counts at its new level even before it uploads),
+// so the episode filter never lists episodes whose rows are still waiting for a later day's budget.
+const inBatch = new Set(batch.map(r => r.id));
+for (const r of rows) {
+  if (!uploaded.has(r.id) && !inBatch.has(r.id)) continue;
+  levels[r.level] = (levels[r.level] ?? 0) + 1;
+  types[r.type] = (types[r.type] ?? 0) + 1;
+  for (const e of r.eps) episodes[e] = (episodes[e] ?? 0) + 1;
+}
 const total = Object.values(levels).reduce((a, b) => a + b, 0);
-// Counts describe everything translated; rows over today's budget upload tomorrow, so counts may run slightly ahead.
 const lit = (v: string | number) => (typeof v === 'number' ? String(v) : `'${v.replace(/'/g, "''")}'`);
 const sql: string[] = [];
 for (let i = 0; i < batch.length; i += ROWS_PER_INSERT)
   sql.push(`INSERT OR REPLACE INTO sentences (id, tr, literal, colloquial, level, type, words, n_occ, eps, occ) VALUES\n${batch.slice(i, i + ROWS_PER_INSERT).map(r => `(${r.values.map(lit).join(',')})`).join(',\n')};`);
 const meta = { levels, types, total, episodes: Object.entries(episodes).map(([e, n]) => [Number(e), n]).sort((a, b) => a[0] - b[0]), updated: new Date().toISOString() };
-if (batch.length === rows.length) sql.push(`INSERT OR REPLACE INTO meta (key, value) VALUES ${Object.entries(meta).map(([k, v]) => `(${lit(k)}, ${lit(JSON.stringify(v))})`).join(', ')};`);
+sql.push(`INSERT OR REPLACE INTO meta (key, value) VALUES ${Object.entries(meta).map(([k, v]) => `(${lit(k)}, ${lit(JSON.stringify(v))})`).join(', ')};`);
 writeFileSync('data/upload.sql', sql.join('\n'));
-console.log(JSON.stringify({ translated: total, changed: rows.length, uploadingNow: batch.length, usedToday, levels }));
+console.log(JSON.stringify({ translated: rows.length, inD1AfterUpload: total, changed: changed.length, uploadingNow: batch.length, usedToday, levels }));
 
-if (apply && sql.length) {
+if (apply && batch.length) {
   const proc = Bun.spawnSync(['bunx', 'wrangler', 'd1', 'execute', 'cumle', '--remote', '--yes', '--file', 'data/upload.sql'], { stdout: 'pipe', stderr: 'pipe' });
   writeFileSync('data/upload.log', proc.stdout.toString() + proc.stderr.toString());
   if (proc.exitCode !== 0) { console.error('wrangler failed; see data/upload.log'); process.exit(1); }
   const at = new Date().toISOString();
   const mark = db.prepare('INSERT OR REPLACE INTO uploaded VALUES (?,?,?)');
   db.transaction(() => { for (const r of batch) mark.run(r.id, r.hash, at); db.run('INSERT INTO upload_log VALUES (?,?)', [at, batch.length + 1]); })();
-  console.log(`uploaded ${batch.length} rows${batch.length < rows.length ? `; ${rows.length - batch.length} left for tomorrow` : ''}`);
+  console.log(`uploaded ${batch.length} rows${batch.length < changed.length ? `; ${changed.length - batch.length} left for tomorrow` : ''}`);
 }
