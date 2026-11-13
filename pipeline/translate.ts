@@ -15,6 +15,7 @@ const onlyEps = arg('--episodes')?.split(',').map(Number);
 
 mkdirSync('data/raw', { recursive: true });
 const db = new Database('data/llm.sqlite');
+db.run('PRAGMA journal_mode=WAL'); db.run('PRAGMA busy_timeout=10000');
 db.run(`CREATE TABLE IF NOT EXISTS results(id INTEGER PRIMARY KEY, level TEXT NOT NULL, type TEXT NOT NULL, literal TEXT NOT NULL, colloquial TEXT NOT NULL, model TEXT NOT NULL, batch TEXT NOT NULL, at TEXT NOT NULL)`);
 db.run(`CREATE TABLE IF NOT EXISTS runs(batch TEXT, at TEXT, ok INTEGER, got INTEGER, sent INTEGER, usage REAL, error TEXT)`);
 const done = new Set((db.query('SELECT id FROM results').all() as { id: number }[]).map(r => r.id));
@@ -44,6 +45,12 @@ for (const ep of [...byEp.keys()].sort((a, b) => a - b)) {
   }
 }
 console.log(`pending sentences ${batches.reduce((n, b) => n + b.items.length, 0)} in ${batches.length} batches`);
+
+// Check the weekly meter with one tiny call before spending a full batch (matters when resuming after a stop).
+if (batches.length) {
+  const probe = await runPi('Reply with []');
+  if (probe.usage != null && probe.usage >= USAGE_STOP) { console.log(`STOPPED before start: weekly usage ${probe.usage} >= ${USAGE_STOP}`); process.exit(0); }
+}
 
 const insert = db.prepare('INSERT OR REPLACE INTO results VALUES (?,?,?,?,?,?,?,?)');
 let next = 0, started = 0, stop = '';

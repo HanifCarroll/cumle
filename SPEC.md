@@ -24,7 +24,7 @@ These were made without Hanif (2026-11-13). Change them here first.
 
 - `pipeline/`: Bun scripts that run on the Pro. `srt.ts` parses and splits subtitles, `extract.ts` builds `data/sentences.jsonl`, `translate.ts` runs the LLM batches into `data/llm.sqlite`, and `export.ts` writes upload SQL and applies it.
 - `src/`: the Worker (Hono). `public/` and `src/client.ts`: the phone UI, bundled by `scripts/build.mjs`.
-- `pipeline/` run order: `extract.ts`, then `translate.ts` (resumable), then `export.ts --apply`.
+- `pipeline/` run order: `extract.ts`, then `translate.ts` (resumable), then `export.ts --apply`. `pipeline/run.sh` does the last two and runs every 6 hours from the Pro LaunchAgent `com.hanif.cumle-sync` (log `data/sync.log`) until every sentence is translated and uploaded.
 - `migrations/`: D1 schema. `tests/`: splitter and Worker tests (Bun test, Miniflare D1).
 
 ## Splitting

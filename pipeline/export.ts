@@ -11,6 +11,7 @@ const ROWS_PER_INSERT = 40;
 const apply = process.argv.includes('--apply');
 
 const db = new Database('data/llm.sqlite');
+db.run('PRAGMA busy_timeout=10000');
 db.run('CREATE TABLE IF NOT EXISTS uploaded(id INTEGER PRIMARY KEY, hash TEXT NOT NULL, at TEXT NOT NULL)');
 db.run('CREATE TABLE IF NOT EXISTS upload_log(at TEXT, rows INTEGER)');
 const results = new Map((db.query('SELECT id, level, type, literal, colloquial FROM results').all() as any[]).map(r => [r.id, r]));
