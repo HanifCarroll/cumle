@@ -6,8 +6,8 @@
   "account_id": "38d9d25d890a220fb7cf6dd92f8a322a",
   "workers_dev": false,
   "preview_urls": false,
-  // Fail closed until the Access app exists: the Worker returns 403 while either value is empty.
-  "vars": { "ACCESS_TEAM_DOMAIN": "blue-voice-64f9.cloudflareaccess.com", "ACCESS_AUD": "" },
+  // The Worker fails closed (403) if either value is empty. Access app "cumle" (policy Tekrar owner, 1-month sessions).
+  "vars": { "ACCESS_TEAM_DOMAIN": "blue-voice-64f9.cloudflareaccess.com", "ACCESS_AUD": "bea595a3855a2a49a3a6e9823d4c206fe50f7e4f74749b443d16d03c69ef72cc" },
   "routes": [{ "pattern": "cumle.hanifcarroll.com", "custom_domain": true }],
   "assets": { "directory": "./dist", "binding": "ASSETS", "run_worker_first": true },
   "d1_databases": [{ "binding": "DB", "database_name": "cumle", "database_id": "66ff6679-7ad3-4456-a6be-c6b9dcf40f48", "migrations_dir": "migrations" }],
