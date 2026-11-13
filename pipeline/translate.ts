@@ -1,12 +1,13 @@
 // Translates and levels sentences with Claude Haiku through Pi, checkpointing to data/llm.sqlite.
 // Resumable: only sentences without a stored result are sent. Stops when weekly usage passes the limit.
-// Usage: bun pipeline/translate.ts [--model claude-code/<id>] [--episodes 1,2] [--max-batches N] [--concurrency 3]
+// Usage: bun pipeline/translate.ts [--model <pi model>] [--thinking low] [--episodes 1,2] [--max-batches N] [--concurrency 3]
 import { Database } from 'bun:sqlite';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { parseResult, buildPrompt, type Item } from './llm';
 
 const arg0 = (name: string) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined; };
 const MODEL = arg0('--model') ?? 'claude-code/claude-haiku-5-5';
+const THINKING = arg0('--thinking') ?? 'low';
 const BATCH = 120;
 const USAGE_STOP = 0.70;
 const arg = (name: string) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined; };
@@ -57,7 +58,7 @@ const insert = db.prepare('INSERT OR REPLACE INTO results VALUES (?,?,?,?,?,?,?,
 let next = 0, started = 0, stop = '';
 
 async function runPi(prompt: string): Promise<{ text: string; usage: number | null; tokens?: any; error?: string }> {
-  const proc = Bun.spawn(['pi', '-p', '--model', MODEL, '--thinking', 'low', '--mode', 'json', '--no-tools', '--no-skills', '--no-context-files', '--no-mcp', '--no-prompt-templates', '--no-session',
+  const proc = Bun.spawn(['pi', '-p', '--model', MODEL, '--thinking', THINKING, '--mode', 'json', '--no-tools', '--no-skills', '--no-context-files', '--no-mcp', '--no-prompt-templates', '--no-session',
     '--system-prompt', 'You are a precise Turkish-English translator and CEFR rater. Output only JSON.'], { stdin: new TextEncoder().encode(prompt), stdout: 'pipe', stderr: 'pipe', cwd: '/tmp' });
   const timer = setTimeout(() => proc.kill(), 15 * 60 * 1000);
   const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
