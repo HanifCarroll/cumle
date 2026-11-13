@@ -62,7 +62,7 @@ All other paths serve the static app through the Worker. Errors are JSON `{error
 
 ## Deploys
 
-Target: GitHub Actions runs typecheck, tests, and build (`bun run check`) on every push, and on `main` applies D1 migrations and then deploys. The workflow is written but parked at `ci/ci-deploy.yml`, because the gh token on the Pro lacks the `workflow` scope and no per-app Cloudflare deploy token exists yet. To turn it on, create the `Cümle GitHub Actions deploy` token (skill `cloudflare-workers`, r2-buckets-and-tokens.md), set the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` repo secrets, and move the file to `.github/workflows/` with a workflow-scoped token. Until then, deploy by hand from the Pro after `bun run check`: `bunx wrangler d1 migrations apply cumle --remote`, then `bun run deploy`. Workers Builds is not connected.
+GitHub Actions (`.github/workflows/ci-deploy.yml`, "Gate and deploy") runs typecheck, tests, and build (`bun run check`) on every push, and on `main` applies D1 migrations and then deploys. It uses the user token `Cümle GitHub Actions deploy` (Workers template, D1 Edit, Workers Routes on hanifcarroll.com, no expiry) from the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` repo secrets; a copy lives on the VPS at `~/.config/cumle/cloudflare-deploy-token` (600). Workers Builds is not connected, so production changes only through Actions after the gate passes.
 
 Data imports are separate and manual from the Pro (`bun pipeline/export.ts --apply`).
 
