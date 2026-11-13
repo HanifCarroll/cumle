@@ -1,6 +1,6 @@
 // Translates and levels sentences through Pi, checkpointing to data/llm.sqlite.
 // Resumable: never-translated sentences go first, then (with --keep-models) rows from any other model are redone.
-// Stops at 70% of the weekly meter: ChatGPT's for openai/* models, Claude's for claude-code/* models.
+// Stops at the weekly meter: 97% of ChatGPT's for openai/* models, 70% of Claude's for claude-code/* models.
 // Usage: bun pipeline/translate.ts [--model openai/gpt-6.1-sol] [--thinking medium] [--fast] [--keep-models a,b]
 //          [--episodes 1,2] [--max-batches N] [--concurrency N]
 import { Database } from 'bun:sqlite';
@@ -16,7 +16,9 @@ const THINKING = arg('--thinking') ?? 'medium';
 const FAST = process.argv.includes('--fast'); // OpenAI priority tier via pipeline/fast-tier.ts (about 2x plan usage)
 const OPENAI = MODEL.startsWith('openai/');
 const BATCH = 120;
-const USAGE_STOP = 0.70;
+// ChatGPT: Hanif allows the whole week, but stop below 100% so nothing bills the account's paid credits
+// (6 batches in flight can overshoot by about a point). run.sh resumes after the weekly reset.
+const USAGE_STOP = OPENAI ? 0.97 : 0.70;
 // Sol runs have no claude child process (about 200 MB per Pi run instead of much more), so they can run 6 at a time.
 const maxConcurrency = OPENAI ? 6 : 3;
 const concurrency = Math.min(maxConcurrency, Number(arg('--concurrency') ?? maxConcurrency));
