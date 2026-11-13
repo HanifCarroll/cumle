@@ -1,11 +1,12 @@
 // Translates and levels sentences with Claude Haiku through Pi, checkpointing to data/llm.sqlite.
 // Resumable: only sentences without a stored result are sent. Stops when weekly usage passes the limit.
-// Usage: bun pipeline/translate.ts [--episodes 1,2] [--max-batches N] [--concurrency 3]
+// Usage: bun pipeline/translate.ts [--model claude-code/<id>] [--episodes 1,2] [--max-batches N] [--concurrency 3]
 import { Database } from 'bun:sqlite';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { parseResult, buildPrompt, type Item } from './llm';
 
-const MODEL = 'claude-code/claude-haiku-5-5';
+const arg0 = (name: string) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined; };
+const MODEL = arg0('--model') ?? 'claude-code/claude-haiku-5-5';
 const BATCH = 120;
 const USAGE_STOP = 0.70;
 const arg = (name: string) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined; };
@@ -55,23 +56,24 @@ if (batches.length) {
 const insert = db.prepare('INSERT OR REPLACE INTO results VALUES (?,?,?,?,?,?,?,?)');
 let next = 0, started = 0, stop = '';
 
-async function runPi(prompt: string): Promise<{ text: string; usage: number | null; error?: string }> {
+async function runPi(prompt: string): Promise<{ text: string; usage: number | null; tokens?: any; error?: string }> {
   const proc = Bun.spawn(['pi', '-p', '--model', MODEL, '--thinking', 'low', '--mode', 'json', '--no-tools', '--no-skills', '--no-context-files', '--no-mcp', '--no-prompt-templates', '--no-session',
     '--system-prompt', 'You are a precise Turkish-English translator and CEFR rater. Output only JSON.'], { stdin: new TextEncoder().encode(prompt), stdout: 'pipe', stderr: 'pipe', cwd: '/tmp' });
   const timer = setTimeout(() => proc.kill(), 15 * 60 * 1000);
   const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
   await proc.exited; clearTimeout(timer);
-  let text = '', usage: number | null = null, error: string | undefined;
+  let text = '', usage: number | null = null, error: string | undefined, tokens: any;
   for (const line of out.split('\n')) {
     if (!line.startsWith('{"type":"message_end"')) continue;
     const m = JSON.parse(line).message;
     if (m?.role !== 'assistant') continue;
     text = (m.content ?? []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('');
     if (m.errorMessage) error = m.errorMessage;
+    if (m.usage) tokens = { in: m.usage.input, out: m.usage.output, cr: m.usage.cacheRead, cw: m.usage.cacheWrite };
     for (const d of m.diagnostics ?? []) if (d.type === 'claude-code.rate-limit') usage = d.details?.unifiedWindows?.seven_day?.utilization ?? usage;
   }
   if (!text && !error) error = `no output (exit ${proc.exitCode}): ${err.slice(-300)}`;
-  return { text, usage, error };
+  return { text, usage, tokens, error };
 }
 
 async function worker() {
@@ -90,7 +92,7 @@ async function worker() {
       } catch (e) { error = String(e).slice(0, 300); }
     }
     db.run('INSERT INTO runs VALUES (?,?,?,?,?,?,?)', [b.name, new Date().toISOString(), error ? 0 : 1, got, b.items.length, r.usage, error || null]);
-    console.log(`${b.name} ${got}/${b.items.length} ${((Date.now() - t0) / 1000).toFixed(0)}s usage=${r.usage}${error ? ' ERROR ' + error.slice(0, 200) : ''}`);
+    console.log(`${b.name} ${got}/${b.items.length} ${((Date.now() - t0) / 1000).toFixed(0)}s usage=${r.usage} model=${MODEL} tokens=${JSON.stringify(r.tokens ?? null)}${error ? ' ERROR ' + error.slice(0, 200) : ''}`);
     if (r.usage != null && r.usage >= USAGE_STOP) stop = `weekly usage ${r.usage} >= ${USAGE_STOP} after ${b.name}`;
     if (/rate.?limit|usage credits|429|overloaded/i.test(error)) stop = `provider refused: ${error.slice(0, 200)}`;
   }
