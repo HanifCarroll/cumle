@@ -12,7 +12,7 @@ import { Database } from 'bun:sqlite';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { clearExhausted, errorKind, EXIT_REFUSED, exhaustedIds, initAttempts, MAX_ATTEMPTS, recordFailures, releaseLock, takeLock } from './breakdown-state';
+import { clearExhausted, EMPTY_REPLY, errorKind, EXIT_REFUSED, exhaustedIds, initAttempts, MAX_ATTEMPTS, recordFailures, releaseLock, takeLock } from './breakdown-state';
 import { parseChatgptUsage, type Sentence } from './plan';
 import { buildBreakdownPrompt, planBreakdown, validateBreakdown, type BdBatch } from './words';
 
@@ -110,7 +110,7 @@ async function generate(o: RunOpts, log: (s: string) => void): Promise<number> {
       }
       const secs = Math.round((Date.now() - t0) / 1000);
       const usage = await meter();
-      db.run('INSERT INTO breakdown_runs VALUES (?,?,?,?,?,?,?,?,?,?)', [b.name, new Date().toISOString(), error ? 0 : 1, got, b.items.length, usage, secs, JSON.stringify(r.tokens ?? null), error || null, exhausted.length ? JSON.stringify(exhausted) : null]);
+      db.run('INSERT INTO breakdown_runs VALUES (?,?,?,?,?,?,?,?,?,?)', [b.name, new Date().toISOString(), error ? 0 : 1, got, b.items.length, usage, secs, JSON.stringify(r.tokens ?? null), error ? error.slice(0, 1000) : null, exhausted.length ? JSON.stringify(exhausted) : null]);
       log(`${b.name} ${got}/${b.items.length} ${secs}s usage=${usage} model=${model} provider=${r.provider} tokens=${JSON.stringify(r.tokens ?? null)}${error ? ' ERROR ' + error.slice(0, 200) : ''}${exhausted.length ? ' exhausted ' + exhausted.join(',') : ''}`);
     }
   }
@@ -150,10 +150,12 @@ export function parsePiOutput(stdout: string, stderr: string, exitCode: number |
     if (m?.role === 'assistant') last = m;
   }
   if (timedOut) return { text: '', error: 'timed out after 20 minutes' };
-  if (!last) return { text: '', error: `pi exited ${exitCode} with no reply: ${stderr.trim().slice(-300) || '(no stderr)'}` };
+  // The full stderr is kept so errorKind sees a 503 anywhere in it; logs shorten it.
+  if (!last) return { text: '', error: `pi exited ${exitCode} with no reply: ${stderr.trim() || '(no stderr)'}` };
   const text = (last.content ?? []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('');
   const tokens = last.usage ? { in: last.usage.input, out: last.usage.output, cr: last.usage.cacheRead, cw: last.usage.cacheWrite } : undefined;
-  return { text, provider: last.provider, tokens, error: last.errorMessage || undefined };
+  // An empty reply is neither a success nor malformed JSON: transient for a batch (errorKind), fatal for the probe.
+  return { text, provider: last.provider, tokens, error: last.errorMessage || (text.trim() ? undefined : EMPTY_REPLY) };
 }
 
 function piRunner(model: string, thinking: string, fast: boolean) {

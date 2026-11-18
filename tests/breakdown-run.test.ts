@@ -226,3 +226,34 @@ describe('undecodable output', () => {
     } finally { sentences.splice(0, sentences.length, { id: 1, tr: 'Bir iki.' }, { id: 2, tr: 'Üç.' }, { id: 3, tr: 'Dört beş altı.' }, { id: 4, tr: 'Yedi.' }); }
   });
 });
+
+describe('fix round 3', () => {
+  it('classifies a 503 that sits outside the last 300 characters of a long stderr as transient', () => {
+    const r = parsePiOutput('', 'Error: 503 Service Unavailable\n' + 'stack frame\n'.repeat(100), 1);
+    expect(errorKind(r.error!)).toBe('transient');
+  });
+  it('an empty final reply stops at the probe with exit 1 before any batch is sent', async () => {
+    const calls: string[] = [];
+    const runPi = async (p: string) => { calls.push(p); return parsePiOutput(event({}), '', 0); };
+    expect((await run(runPi)).code).toBe(1);
+    expect(calls).toEqual(['Reply with []']);
+  });
+  it('an empty reply in a worker is retried with backoff, without halving or attempts', async () => {
+    const empty: Step = () => parsePiOutput(event({}), '', 0);
+    const f = fake([empty, empty], ok());
+    const { code, logs } = await run(f.runPi);
+    expect(code).toBe(0);
+    expect(f.calls).toHaveLength(4); // probe + 2 empty + 1 good, all the full batch
+    expect(logs.filter(l => l.includes('retry'))).toHaveLength(2);
+    expect(q('SELECT COUNT(*) n FROM breakdowns')).toEqual([{ n: 4 }]);
+    expect(q('SELECT COUNT(*) n FROM breakdown_attempts')).toEqual([{ n: 0 }]);
+  });
+  it('an empty reply after all retries records the batch as failed, unsplit and without attempts', async () => {
+    const empty: Step = () => parsePiOutput(event({}), '', 0);
+    const all4 = fake([empty, empty, empty, empty], ok());
+    expect((await run(all4.runPi)).code).toBe(0);
+    expect(all4.calls).toHaveLength(5); // probe + 4 tries of the one batch, never split
+    expect(q('SELECT ok, error FROM breakdown_runs')).toEqual([{ ok: 0, error: 'empty assistant reply' }]);
+    expect(q('SELECT COUNT(*) n FROM breakdown_attempts')).toEqual([{ n: 0 }]);
+  });
+});
