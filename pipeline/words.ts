@@ -12,9 +12,10 @@ export function written(text: string): string[] {
   return text.split(/\s+/).map(t => t.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')).filter(Boolean);
 }
 
-// The comparison form: Turkish-aware lowercase, curly apostrophes as straight.
+// The comparison form: Turkish-aware lowercase, apostrophes removed (the model sometimes writes Leylayı for Leyla'yı; the
+// sentence dedupe key in srt.ts treats them as one word too).
 export function tokens(text: string): string[] {
-  return written(text).map(t => t.toLocaleLowerCase('tr').replace(/[’‘]/g, "'"));
+  return written(text).map(t => t.toLocaleLowerCase('tr').replace(/['’‘]/g, ''));
 }
 
 export const PROMPT = `You write word cards for an A1 English-speaking learner of Turkish, for sentences from the TV comedy "Leyla ile Mecnun". Each input has the Turkish sentence (tr) plus its existing word-by-word gloss (literal) and natural English (colloquial); stay consistent with them.
@@ -29,10 +30,10 @@ export function buildBreakdownPrompt(items: BdItem[]): string {
 }
 
 // The model's entries for one sentence, or null unless each w is one token and together they are the sentence's tokens in order,
-// and every entry has a non-empty w, base, and meaning. No length caps (Hanif).
+// and every entry has a non-empty w, base, and meaning. w is stored as written in tr. No length caps (Hanif).
 export function checkWords(tr: string, words: unknown): Word[] | null {
   if (!Array.isArray(words)) return null;
-  const want = tokens(tr), out: Word[] = [];
+  const asWritten = written(tr), want = tokens(tr), out: Word[] = [];
   if (words.length !== want.length) return null;
   for (let i = 0; i < words.length; i++) {
     const x = words[i];
@@ -40,7 +41,7 @@ export function checkWords(tr: string, words: unknown): Word[] | null {
     const raw = String(x.w ?? '').trim(), base = String(x.base ?? '').trim(), meaning = String(x.meaning ?? '').trim();
     const t = tokens(raw);
     if (t.length !== 1 || t[0] !== want[i] || !base || !meaning) return null;
-    out.push({ w: written(raw)[0], base, meaning, parts: String(x.parts ?? '').trim() });
+    out.push({ w: asWritten[i], base, meaning, parts: String(x.parts ?? '').trim() });
   }
   return out;
 }

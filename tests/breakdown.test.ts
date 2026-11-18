@@ -14,8 +14,8 @@ const card = (w: string) => ({ w, base: w.toLocaleLowerCase('tr'), meaning: 'm',
 
 describe('tokens', () => {
   it('lowercases the Turkish way and keeps apostrophes inside words', () => {
-    expect(tokens("İyi mi, Leyla'nın ISLAK kedisi?")).toEqual(['iyi', 'mi', "leyla'nın", 'ıslak', 'kedisi']);
-    expect(tokens('Ali’nin evi')).toEqual(["ali'nin", 'evi']);
+    expect(tokens("İyi mi, Leyla'nın ISLAK kedisi?")).toEqual(['iyi', 'mi', 'leylanın', 'ıslak', 'kedisi']);
+    expect(tokens('Ali’nin evi')).toEqual(['alinin', 'evi']);
   });
   it('drops punctuation-only tokens such as ... and a lone dash', () => {
     expect(tokens('- Değil mi ... yani -- "tamam"...')).toEqual(['değil', 'mi', 'yani', 'tamam']);
@@ -28,8 +28,9 @@ describe('checkWords', () => {
     const got = checkWords("Leyla'nın kedisi değil mi?", [card("Leyla'nın"), card('kedisi'), card('değil'), card('mi?')]);
     expect(got?.map(x => x.w)).toEqual(["Leyla'nın", 'kedisi', 'değil', 'mi']);
   });
-  it('accepts a different case or curly apostrophe in w', () => {
-    expect(checkWords("Leyla'nın evi.", [card('LEYLA’NIN'), card('evi')])).not.toBeNull();
+  it('accepts a different case or a missing or curly apostrophe in w, and stores w as written in tr', () => {
+    expect(checkWords("Leyla'nın evi.", [card('LEYLA’NIN'), card('evi')])?.[0].w).toBe("Leyla'nın");
+    expect(checkWords("N'aber ya?", [card('Naber'), card('ya')])?.map(x => x.w)).toEqual(["N'aber", 'ya']);
   });
   it('rejects a missing, extra, merged, or reordered word', () => {
     const tr = 'Değil mi... evet!';
