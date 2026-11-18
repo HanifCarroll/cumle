@@ -12,6 +12,12 @@ describe('parseResult', () => {
     expect(parseResult(text, items).map(r => r.id)).toEqual([101, 102, 103]);
   });
 
+  it('keeps a very long gloss, such as a whole song lyric (no length cap)', () => {
+    const long = 'word-'.repeat(300);
+    const text = JSON.stringify([{ n: 1, level: 'C1', type: 'statement', literal: long, colloquial: long }]);
+    expect(parseResult(text, items.slice(0, 1)).map(r => r.literal.length)).toEqual([long.length]);
+  });
+
   it('leaves well-formed output and text values containing n": unchanged', () => {
     const odd = '{"n":3,"level":"A1","type":"statement","literal":"say n\\": here","colloquial":"Line 3."}';
     const text = `[${row(1)},${row(2)},${odd}]`;

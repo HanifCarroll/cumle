@@ -35,7 +35,7 @@ export function parseResult(text: string, items: Item[]): Result[] {
     const level = String(x?.level ?? '').toUpperCase().trim();
     const type = String(x?.type ?? '').toLowerCase().trim();
     const literal = String(x?.literal ?? '').trim(), colloquial = String(x?.colloquial ?? '').trim();
-    if (!x || !LEVELS.includes(level as any) || !TYPES.includes(type as any) || !literal || !colloquial || literal.length > 600 || colloquial.length > 600) { missing.push(item.n); continue; }
+    if (!x || !LEVELS.includes(level as any) || !TYPES.includes(type as any) || !literal || !colloquial) { missing.push(item.n); continue; }
     out.push({ id: item.id, level, type, literal, colloquial });
   }
   // Accept a batch with a few bad rows; the next run retries only those.
