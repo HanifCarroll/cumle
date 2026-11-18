@@ -1,5 +1,6 @@
 // The study UI: Turkish sentence → word by word and literal → natural English → Again / Know it.
 import { outbox, type Answer } from './outbox';
+import { explain } from './parts';
 import { pieces, type Piece } from './words';
 
 type Entry = { w: string; base?: string; meaning?: string; parts?: string };
@@ -183,6 +184,18 @@ function wordInfo(c: Card, tr: Piece[], lit: Piece[]): (Entry | null)[] {
   return Array(n).fill(null);
 }
 
+// The tapped word: its dictionary form and meaning, then the word cut into its root and endings with what each ending adds.
+// When the endings can't be matched to the word, the model's note is shown as a sentence instead.
+function wordCard(word: string, e: Entry): string {
+  const x = explain(word, e.parts ?? '', e.base ?? '');
+  const from = e.base && e.base.toLocaleLowerCase('tr') !== word.toLocaleLowerCase('tr') ? `<span class="base">from <i lang="tr">${esc(e.base)}</i></span>` : '';
+  const row = (cls: string, text: string, meaning: string) => `<li class="${cls}"><b lang="tr">${esc(text)}</b><span>${esc(meaning)}</span></li>`;
+  const split = x.split ? `<ul class="split">${row('root', x.split.root, x.split.rootMeaning)}${x.split.endings.map(g => row('end', g.text, g.meaning)).join('')}</ul>` : '';
+  return `<div class="wordcard" id="wordcard">
+      <div class="head"><strong lang="tr">${esc(word)}</strong>${from}</div>
+      <p class="meaning">${esc(e.meaning)}</p>${split}${x.text ? `<p class="parts">${esc(x.text)}</p>` : ''}${x.note ? `<p class="parts note-line">${esc(x.note)}</p>` : ''}</div>`;
+}
+
 function render(entering: boolean, revealed = false) {
   const el = $('card'), c = queue[0];
   $('summary').textContent = state === 'ready' ? `${num(total)} ${total === 1 ? 'sentence' : 'sentences'}${dueLeft ? ` · ${num(dueLeft)} due` : ''}` : '';
@@ -207,10 +220,10 @@ function render(entering: boolean, revealed = false) {
     const word = info[i] ? `<button class="w${i === selected ? ' on' : ''}" data-word="${i}" aria-expanded="${i === selected}">${esc(p.word)}</button>` : esc(p.word);
     return `<span class="pair"><span class="tok">${esc(p.pre)}${word}${esc(p.post)}</span>${gloss}</span>`;
   }).join(' ');
+  // A card with a breakdown shows each word's meaning under it and nothing else: no hyphenated gloss line, no grammar codes.
+  const plain = c.breakdown?.length === info.length;
   const s = info[selected], word = tr.filter(p => p.word)[selected]?.word;
-  const wordcard = !s ? '' : `<div class="wordcard" id="wordcard">
-      <div class="head"><strong lang="tr">${esc(word)}</strong>${s.base && s.base.toLocaleLowerCase('tr') !== word!.toLocaleLowerCase('tr') ? `<span class="base">from <i lang="tr">${esc(s.base)}</i></span>` : ''}</div>
-      <p class="meaning">${esc(s.meaning)}</p>${s.parts ? `<p class="parts">${esc(s.parts)}</p>` : ''}</div>`;
+  const wordcard = !s || !word ? '' : wordCard(word, s);
   let j = -1;
   const literal = lit.map(p => (p.word && aligned ? `<span class="c${++j === selected ? ' on' : ''}" data-word="${j}">${esc(p.pre + p.word + p.post)}</span>` : esc(p.pre + p.word + p.post))).join(' ');
   const next = c.review && c.review.interval > 0 ? c.review.interval * 2.5 : 1;
@@ -220,7 +233,7 @@ function render(entering: boolean, revealed = false) {
     <p class="tr${size}${step >= 1 ? ' glossed' : ''}" lang="tr">${sentence}</p>
     ${wordcard}
     <div class="layers">
-      ${step >= 1 ? `<div class="layer${revealed && step === 1 ? ' in' : ''}"><h2>Literal, word for word</h2><p class="literal">${literal}</p></div>` : ''}
+      ${step >= 1 && !plain ? `<div class="layer${revealed && step === 1 ? ' in' : ''}"><h2>Literal, word for word</h2><p class="literal">${literal}</p></div>` : ''}
       ${step >= 2 ? `<div class="layer${revealed ? ' in' : ''}"><h2>Natural English</h2><p class="english">${esc(c.colloquial)}</p></div>` : ''}
     </div>
     <div class="actions">${saving ? '<button class="reveal" disabled>Saving your answer…</button>' : step < 2

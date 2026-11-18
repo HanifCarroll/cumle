@@ -28,7 +28,7 @@ const ready = p => p.waitForFunction(() => document.querySelector('.tr') && !doc
   p.on('request', r => { if (r.url().includes('/api/cards')) cardCalls++; });
   await p.goto(URL_); await p.waitForSelector('.tr');
   const firstText = await p.textContent('.tr');
-  await p.keyboard.press('Space'); assert.equal(await p.locator('.literal').count(), 1); assert.equal(await p.locator('.english').count(), 0);
+  await p.keyboard.press('Space'); assert.ok(await p.locator('.gloss').count() > 0, 'word meanings show after the first reveal'); assert.equal(await p.locator('.english').count(), 0);
   await p.keyboard.press('Space'); assert.equal(await p.locator('.english').count(), 1);
   await p.keyboard.press('2');
   assert.notEqual(await p.textContent('.tr'), firstText, 'next card shows at once');
