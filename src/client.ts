@@ -1,17 +1,17 @@
 // The study UI: Turkish sentence → word by word and literal → natural English → Again / Know it.
+import { outbox, type Answer } from './outbox';
 import { pieces, type Piece } from './words';
 
 type Entry = { w: string; base?: string; meaning?: string; parts?: string };
 type Card = { id: number; tr: string; literal: string; colloquial: string; level: string; type: string; words: number; eps: number[]; occ: [number, number, number][]; n_occ: number; breakdown: Entry[] | null; review: null | { due: number; interval: number; reps: number; last: number } };
 type Meta = { episodes: [number, number][]; levels: Record<string, number>; types: Record<string, number> };
 type Filters = { levels: string[]; types: string[]; ep: string; len: string };
-type Answer = { id: number; result: 'again' | 'known'; seen: number };
 
 const LEVELS = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
 const TYPES = ['statement', 'question', 'imperative', 'exclamation', 'interjection', 'fragment'];
 const LENS: [string, string, string][] = [['', 'Any', ''], ['short', 'Short', '1–4'], ['medium', 'Medium', '5–9'], ['long', 'Long', '10+']];
 const DEFAULTS: Filters = { levels: ['A1', 'A2'], types: TYPES.filter(t => t !== 'fragment'), ep: '', len: '' };
-const FILTERS_KEY = 'cumle.filters', META_KEY = 'cumle.meta', OUTBOX_KEY = 'cumle.outbox';
+const FILTERS_KEY = 'cumle.filters', META_KEY = 'cumle.meta';
 const BATCH = 20, LOW_WATER = 6, DEBOUNCE_MS = 150;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -35,31 +35,39 @@ let queue: Card[] = [], step = 0, selected = -1;
 let total = 0, dueLeft = 0, state: 'loading' | 'ready' | 'error' = 'loading';
 // One generation per filter change: a response from an older generation is ignored.
 let generation = 0, inFlight: AbortController | null = null, loading = false, exhausted = false, cursor = 0, debounce = 0, dirty = false;
+// stale: the filters changed and the card on screen is from the old ones (dimmed, not answerable) until the new cards arrive.
+// recheck: the last page was all cards whose answers are still being saved; load again once they are.
+let stale = false, recheck = false;
 
 // ---- Answers: shown as done at once, sent in the background, kept in localStorage until the server has them. ----
-const outbox: Answer[] = stored<Answer[]>(OUTBOX_KEY, []).filter(a => Number.isSafeInteger(a?.id) && (a.result === 'again' || a.result === 'known'));
+const box = outbox(localStorage);
+// This tab's unsent answers, plus any a closed tab left behind. Another open tab may send the same one; `seen` makes that harmless.
+const pending: Answer[] = box.all();
 // id → the review version the server holds after our answer (Infinity while unsent), so a card fetched before the answer landed is dropped.
-const answered = new Map<number, number>(outbox.map(a => [a.id, Infinity]));
-let sending = false, dropped = 0;
+const answered = new Map<number, number>(pending.map(a => [a.id, Infinity]));
+// saving: the answer to the card on screen could not be stored, so the card stays until the server has it.
+let sending = false, dropped = 0, acks = 0, saving = false;
 
 function syncStatus(failing = false) {
-  $('sync').textContent = failing ? `Not saved yet: ${outbox.length} ${outbox.length === 1 ? 'answer' : 'answers'}. Retrying…` : dropped ? `${dropped} ${dropped === 1 ? 'answer' : 'answers'} couldn't be saved.` : '';
+  $('sync').textContent = failing ? `Not saved yet: ${pending.length} ${pending.length === 1 ? 'answer' : 'answers'}. Retrying…` : dropped ? `${dropped} ${dropped === 1 ? 'answer' : 'answers'} couldn't be saved.` : '';
 }
 
 async function flush() {
   if (sending) return;
   sending = true;
   let wait = 1000;
-  while (outbox.length) {
-    const a = outbox[0];
+  while (pending.length) {
+    const a = pending[0];
     try {
       // `seen` makes the write apply once, so sending it again after a lost response is safe.
       const res = await fetch('/api/review', { method: 'POST', body: JSON.stringify(a), headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', keepalive: true });
       // 400 and 404 can never succeed on a retry; anything else (offline, 5xx, an expired Access session) is retried.
       if (!res.ok && res.status !== 400 && res.status !== 404) throw new Error(String(res.status));
       if (res.ok) answered.set(a.id, ((await res.json()) as { last: number }).last); else { dropped++; answered.delete(a.id); }
-      outbox.shift(); store(OUTBOX_KEY, outbox);
+      pending.shift(); box.remove(a); acks++;
       wait = 1000; syncStatus();
+      if (saving && queue[0]?.id === a.id) advance();
+      if (recheck && !pending.length) { recheck = false; exhausted = false; cursor = 0; void load(false); }
     } catch {
       syncStatus(true);
       await sleep(wait); wait = Math.min(wait * 2, 30_000);
@@ -70,53 +78,91 @@ async function flush() {
 
 function answer(result: 'again' | 'known') {
   const c = queue[0];
-  if (!c || step < 2) return;
-  outbox.push({ id: c.id, result, seen: c.review?.last ?? 0 }); store(OUTBOX_KEY, outbox);
-  answered.set(c.id, Infinity);
+  if (!c || step < 2 || saving) return;
+  const a: Answer = { id: c.id, result, seen: c.review?.last ?? 0 };
+  pending.push(a); answered.set(c.id, Infinity);
+  // An answer that is not stored would be lost if the tab closed, so the card waits for the server instead.
+  saving = !box.add(a);
   void flush();
-  queue.shift(); step = 0; selected = -1;
-  if (c.review) dueLeft = Math.max(0, dueLeft - 1);
+  if (saving) render(false); else advance();
+}
+
+function advance() {
+  const c = queue.shift();
+  saving = false; step = 0; selected = -1;
+  if (c?.review) dueLeft = Math.max(0, dueLeft - 1);
   if (!queue.length) exhausted = false;
   if (queue.length <= LOW_WATER) void load(false);
   render(true);
 }
 
 // ---- Cards ----
+// Drops the cards on hand and any request for them. Answers already given keep saving.
+function invalidate() {
+  inFlight?.abort(); generation++;
+  loading = false; exhausted = false; recheck = false; cursor = 0;
+  queue = []; step = 0; selected = -1; saving = false;
+}
+const setStale = (on: boolean) => { stale = on; $('card').classList.toggle('stale', on); };
+
 async function load(replace: boolean) {
-  if (replace) { inFlight?.abort(); generation++; cursor = 0; exhausted = false; }
+  if (replace) invalidate();
   else if (loading || exhausted) return;
   const mine = generation, ctl = new AbortController();
   inFlight = ctl; loading = true;
-  if (!queue.length) { state = 'loading'; render(false); }
-  const q = new URLSearchParams({ levels: filters.levels.join(','), types: filters.types.join(','), limit: String(BATCH) });
-  if (filters.ep) q.set('ep', filters.ep);
-  if (filters.len) q.set('len', filters.len);
-  if (cursor) q.set('after', String(cursor));
+  // After a filter change the old card stays dimmed until the new one arrives, instead of flashing "Loading…".
+  if (!queue.length && !stale) { state = 'loading'; render(false); }
   try {
-    const res = await fetch(`/api/cards?${q}`, { signal: ctl.signal, credentials: 'same-origin' });
-    if (!res.ok) throw new Error(String(res.status));
-    const r = (await res.json()) as { cards: Card[]; due: number; total: number };
-    if (mine !== generation) return;
-    const have = new Set(replace ? [] : queue.map(c => c.id));
-    const fresh = r.cards.filter(c => !have.has(c.id) && !(answered.has(c.id) && (c.review?.last ?? 0) < answered.get(c.id)!));
-    for (const c of r.cards) if (!c.review) cursor = Math.max(cursor, c.id);
-    exhausted = !fresh.length;
-    total = r.total; dueLeft = r.due; state = 'ready';
-    const front = queue[0]?.id;
-    if (replace) { queue = fresh; step = 0; selected = -1; } else queue.push(...fresh);
-    render(queue[0]?.id !== front);
-  } catch (e) {
+    // Whether any page of this load held a card that was skipped because its answer is newer than the copy the server sent.
+    let waiting = false;
+    for (;;) {
+      const q = new URLSearchParams({ levels: filters.levels.join(','), types: filters.types.join(','), limit: String(BATCH) });
+      if (filters.ep) q.set('ep', filters.ep);
+      if (filters.len) q.set('len', filters.len);
+      if (cursor) q.set('after', String(cursor));
+      const acksBefore = acks, cursorBefore = cursor;
+      const res = await fetch(`/api/cards?${q}`, { signal: ctl.signal, credentials: 'same-origin' });
+      if (!res.ok) throw new Error(String(res.status));
+      const r = (await res.json()) as { cards: Card[]; due: number; total: number };
+      if (mine !== generation) return;
+      const have = new Set(queue.map(c => c.id));
+      const fresh = r.cards.filter(c => {
+        if (have.has(c.id)) return false;
+        // Answered here, and this copy is older than that answer: showing it would ask the same thing twice.
+        if (answered.has(c.id) && (c.review?.last ?? 0) < answered.get(c.id)!) { waiting = true; return false; }
+        return true;
+      });
+      for (const c of r.cards) if (!c.review) cursor = Math.max(cursor, c.id);
+      total = r.total; dueLeft = r.due; state = 'ready';
+      if (!fresh.length) {
+        // Nothing usable in this page is not the same as nothing left. New cards were skipped: the next page may have more.
+        if (cursor > cursorBefore) continue;
+        // Cards were skipped for an answer that has since been saved: the server now has it, so ask again.
+        if (waiting && !pending.length && acks !== acksBefore) { waiting = false; cursor = 0; continue; }
+        // Cards were skipped for answers still being saved: flush() loads again, from the start, when they are.
+        recheck = waiting && pending.length > 0;
+      }
+      exhausted = !fresh.length;
+      const front = queue[0]?.id;
+      queue.push(...fresh);
+      loading = false; setStale(false);
+      render(queue[0]?.id !== front);
+      return;
+    }
+  } catch {
     if (mine !== generation || ctl.signal.aborted) return;
-    if (!queue.length || replace) { queue = []; state = 'error'; render(false); }
-  } finally {
-    if (mine === generation) { loading = false; $('card').classList.remove('stale'); }
+    loading = false; setStale(false);
+    if (!queue.length) { state = 'error'; render(false); }
   }
 }
 
 function filtersChanged() {
   store(FILTERS_KEY, filters);
   paintFilters();
-  $('card').classList.add('stale');
+  // The old cards and any request for them are dropped now, not when the next request starts, so a late response
+  // for filters that are no longer set can never show a card, and the dimmed card can't be answered.
+  invalidate();
+  setStale(true);
   $('match').textContent = 'Counting…';
   // The first change after a pause loads at once; changes that follow within the debounce window are coalesced into one request.
   const quiet = !debounce;
@@ -143,7 +189,7 @@ function render(entering: boolean, revealed = false) {
   if (state === 'ready') $('match').innerHTML = `<b>${num(total)}</b> ${total === 1 ? 'sentence matches' : 'sentences match'}`;
   el.classList.toggle('enter', entering);
   if (!c) {
-    el.innerHTML = state === 'loading' || (loading && state === 'ready' && total > 0) ? '<p class="note">Loading…</p>'
+    el.innerHTML = recheck ? '<p class="note">Saving your answers…</p>' : state === 'loading' || loading ? '<p class="note">Loading…</p>'
       : state === 'error' ? '<div class="note"><p>Couldn\'t load cards. Check your connection.</p><button class="ghost" data-act="retry">Try again</button></div>'
       : total === 0 ? '<div class="note"><p>No sentences match these filters.</p><button class="ghost" data-act="reset">Reset filters</button></div>'
       : '<div class="note"><p>You\'ve answered every card that is ready for these filters. Cards you marked Again come back after a minute.</p><button class="ghost" data-act="retry">Check again</button></div>';
@@ -177,7 +223,7 @@ function render(entering: boolean, revealed = false) {
       ${step >= 1 ? `<div class="layer${revealed && step === 1 ? ' in' : ''}"><h2>Literal, word for word</h2><p class="literal">${literal}</p></div>` : ''}
       ${step >= 2 ? `<div class="layer${revealed ? ' in' : ''}"><h2>Natural English</h2><p class="english">${esc(c.colloquial)}</p></div>` : ''}
     </div>
-    <div class="actions">${step < 2
+    <div class="actions">${saving ? '<button class="reveal" disabled>Saving your answer…</button>' : step < 2
       ? `<button class="reveal" data-act="reveal">${step === 0 ? 'Show word by word' : 'Show natural English'}</button>`
       : `<button class="again" data-act="again">Again<small>in 1 minute</small></button><button class="known" data-act="known">Know it<small>in ${days(next)}</small></button>`}</div>`;
 }

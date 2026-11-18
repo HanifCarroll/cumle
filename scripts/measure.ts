@@ -1,5 +1,5 @@
 // Prints D1 rows read and written per API request against the local seeded D1 (.wrangler/state). Usage: bun scripts/measure.ts
-// Stop `bun run dev` first: both open the same SQLite file. The reviews it writes are deleted at the end.
+// Stop `bun run dev` first: both open the same SQLite file. It answers one never-reviewed sentence and deletes only that review at the end.
 import { Miniflare } from 'miniflare';
 import app from '../src/index';
 
@@ -20,7 +20,9 @@ const db = {
 } as unknown as D1Database;
 const env = { DB: db, ASSETS: { fetch: async () => new Response('') }, DEV_ALLOW_INSECURE: 'true' };
 
-const first = (await (await app.request('http://localhost/api/cards?levels=A1,A2&limit=1', {}, env)).json() as any).cards[0].id;
+// A sentence with no review (card_index holds only those), so the review this script writes is the only one it can remove.
+const first = (await real.prepare("SELECT id FROM card_index WHERE ep = 0 AND level IN ('A1', 'A2') ORDER BY id LIMIT 1").first<{ id: number }>())!.id;
+let created: number | null = null;
 const cases: [string, string, RequestInit?][] = [
   ['meta', '/api/meta'],
   ['cards: defaults', '/api/cards?levels=A1,A2&types=statement,question,imperative,exclamation,interjection'],
@@ -32,13 +34,15 @@ const cases: [string, string, RequestInit?][] = [
   ['cards: short', '/api/cards?len=short'],
   ['cards: C1 interjection long (few or no matches)', '/api/cards?levels=C1&types=interjection&len=long'],
   ['cards: defaults, next page', `/api/cards?levels=A1,A2&types=statement,question,imperative,exclamation,interjection&after=${first}`],
-  ['review', '/api/review', { method: 'POST', body: JSON.stringify({ id: first, result: 'known' }), headers: { 'Content-Type': 'application/json' } }],
+  ['review', '/api/review', { method: 'POST', body: JSON.stringify({ id: first, result: 'known', seen: 0 }), headers: { 'Content-Type': 'application/json' } }],
 ];
 console.log('| request | status | cards | rows read | rows written | D1 round trips | ms |\n|---|---|---|---|---|---|---|');
 for (const [name, path, init] of cases) {
   read = written = trips = 0;
   const t = performance.now(), res = await app.request('http://localhost' + path, init, env), body = await res.json() as any;
+  if (name === 'review' && body.applied) created = body.last;
   console.log(`| ${name} | ${res.status} | ${body.cards?.length ?? ''} | ${read} | ${written} | ${trips} | ${(performance.now() - t).toFixed(0)} |`);
 }
-await real.prepare('DELETE FROM reviews WHERE id = ?').bind(first).run();
+// Only the review version this run created: if `seen: 0` was not applied, the row is someone else's and stays.
+if (created !== null) await real.prepare('DELETE FROM reviews WHERE id = ? AND last = ?').bind(first, created).run();
 await mf.dispose();
