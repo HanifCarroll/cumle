@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { exportBreakdown } from '../pipeline/export-breakdown';
 import type { Sentence } from '../pipeline/plan';
 import { changedBreakdowns, hasBreakdownColumn, hashOf, upsertSentences } from '../pipeline/sql';
-import { buildBreakdownPrompt, checkWords, parseBreakdown, planBreakdown, tokens, type BdItem } from '../pipeline/words';
+import { buildBreakdownPrompt, checkWords, planBreakdown, tokens, validateBreakdown, type BdItem } from '../pipeline/words';
 
 // Synthetic sentences only.
 const card = (w: string) => ({ w, base: w.toLocaleLowerCase('tr'), meaning: 'm', parts: '' });
@@ -47,20 +47,24 @@ describe('checkWords', () => {
   });
 });
 
-describe('parseBreakdown', () => {
+describe('validateBreakdown', () => {
   const items: BdItem[] = Array.from({ length: 10 }, (_, i) => ({ n: i + 1, id: 100 + i, tr: `Kelime ${i}.`, literal: 'l', colloquial: 'c' }));
   const row = (i: number) => JSON.stringify({ n: i + 1, words: [card('Kelime'), card(String(i))] });
   it('repairs a row whose opening {" the model dropped', () => {
     const text = `[\n${items.map((_, i) => (i === 4 ? row(i).slice(2) : row(i))).join(',\n')}\n]`;
     expect(text).toContain('\nn":5,');
-    expect(parseBreakdown(text, items).map(r => r.id)).toEqual(items.map(x => x.id));
+    expect(validateBreakdown(text, items).rows.map(r => r.id)).toEqual(items.map(x => x.id));
   });
   it('drops a few bad rows but rejects the batch when more than 10% fail', () => {
     const bad = (i: number) => JSON.stringify({ n: i + 1, words: [card('Kelime')] });
     const few = `[${items.map((_, i) => (i < 3 ? bad(i) : row(i))).join(',')}]`;
-    expect(parseBreakdown(few, items).map(r => r.id)).toEqual(items.slice(3).map(x => x.id));
+    expect(validateBreakdown(few, items)).toMatchObject({ rows: items.slice(3).map(x => ({ id: x.id })), failed: [100, 101, 102] });
     const many = `[${items.map((_, i) => (i < 4 ? bad(i) : row(i))).join(',')}]`;
-    expect(() => parseBreakdown(many, items)).toThrow('4 of 10');
+    const v = validateBreakdown(many, items);
+    expect(v.rows).toEqual([]);
+    expect(v.failed).toEqual([100, 101, 102, 103]); // only the sentences that failed, not their valid neighbours
+    expect(v.error).toContain('4 of 10');
+    expect(validateBreakdown('no json', items).failed).toHaveLength(10);
   });
   it('sends the fixed prompt followed by the items', () => {
     const p = buildBreakdownPrompt(items.slice(0, 1));

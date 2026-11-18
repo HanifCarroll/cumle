@@ -46,17 +46,18 @@ export function checkWords(tr: string, words: unknown): Word[] | null {
   return out;
 }
 
-// Validated rows of a batch; throws (rejecting the whole batch) when more than 10% fail, like parseResult.
-export function parseBreakdown(text: string, items: BdItem[]): { id: number; words: Word[] }[] {
-  const byN = parseRows(text);
-  const out: { id: number; words: Word[] }[] = [];
+// A batch's valid rows and the ids that failed validation (all of them when the output isn't a JSON array).
+// error is set when the batch is rejected as a whole (more than 10% failed, like parseResult); then nothing is stored.
+export function validateBreakdown(text: string, items: BdItem[]): { rows: { id: number; words: Word[] }[]; failed: number[]; error?: string } {
+  let byN: Map<number, any>;
+  try { byN = parseRows(text); } catch (e) { return { rows: [], failed: items.map(i => i.id), error: String(e).slice(0, 300) }; }
+  const rows: { id: number; words: Word[] }[] = [], failed: number[] = [];
   for (const item of items) {
     const words = checkWords(item.tr, byN.get(item.n)?.words);
-    if (words) out.push({ id: item.id, words });
+    if (words) rows.push({ id: item.id, words }); else failed.push(item.id);
   }
-  const bad = items.length - out.length;
-  if (tooManyBad(bad, items.length)) throw new Error(`${bad} of ${items.length} breakdowns invalid or missing`);
-  return out;
+  if (tooManyBad(failed.length, items.length)) return { rows: [], failed, error: `${failed.length} of ${items.length} breakdowns invalid or missing` };
+  return { rows, failed };
 }
 
 // Sentences in upload and generation order: A1 first, then A2 ... C2, each level in episode and subtitle order.
