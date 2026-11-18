@@ -1,10 +1,12 @@
 // Uploads translated sentences to D1: only rows whose content changed since the last upload,
-// at most MAX_ROWS per day (free plan: 100k written rows/day). Usage:
+// at most MAX_ROWS per day (Workers Paid has no daily D1 write limit; the cap keeps upload files small). It upserts only the
+// columns it owns, so breakdowns uploaded by export-breakdown.ts survive a re-upload. Usage:
 //   bun pipeline/export.ts            # write data/upload.sql and print what it would upload
 //   bun pipeline/export.ts --apply    # also run it against remote D1 and record it as uploaded
 import { Database } from 'bun:sqlite';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { LEVELS, TYPES } from './llm';
+import { lit, upsertSentences } from './sql';
 
 const MAX_ROWS = Number(process.env.MAX_ROWS ?? 40_000);
 const ROWS_PER_INSERT = 40;
@@ -47,10 +49,9 @@ for (const r of rows) {
   for (const e of r.eps) episodes[e] = (episodes[e] ?? 0) + 1;
 }
 const total = Object.values(levels).reduce((a, b) => a + b, 0);
-const lit = (v: string | number) => (typeof v === 'number' ? String(v) : `'${v.replace(/'/g, "''")}'`);
 const sql: string[] = [];
 for (let i = 0; i < batch.length; i += ROWS_PER_INSERT)
-  sql.push(`INSERT OR REPLACE INTO sentences (id, tr, literal, colloquial, level, type, words, n_occ, eps, occ) VALUES\n${batch.slice(i, i + ROWS_PER_INSERT).map(r => `(${r.values.map(lit).join(',')})`).join(',\n')};`);
+  sql.push(upsertSentences(batch.slice(i, i + ROWS_PER_INSERT).map(r => r.values)));
 const meta = { levels, types, total, episodes: Object.entries(episodes).map(([e, n]) => [Number(e), n]).sort((a, b) => a[0] - b[0]), updated: new Date().toISOString() };
 sql.push(`INSERT OR REPLACE INTO meta (key, value) VALUES ${Object.entries(meta).map(([k, v]) => `(${lit(k)}, ${lit(JSON.stringify(v))})`).join(', ')};`);
 writeFileSync('data/upload.sql', sql.join('\n'));
