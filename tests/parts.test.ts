@@ -49,7 +49,7 @@ describe('splitting a word into its root and endings', () => {
   });
   it('is case-insensitive the Turkish way and follows softened consonants', () => {
     expect(cut('IŞIĞI', 'ışık light + -ı marks the object', 'ışık')).toBe('IŞIĞ + I');
-    expect(cut('İSTİYOR', 'iste- want + -iyor present', 'istemek')).toBe('İST + İYOR');
+    expect(cut('İSTİYOR', 'iste- want + -iyor present', 'istemek')).toBe('İSTİ + YOR');
     expect(cut('yapacağım', '-acak future + -ım I', 'yapmak')).toBe('yap + acağ + ım');
     expect(cut('gidin', 'git- go + -in command', 'gitmek')).toBe('gid + in');
   });
@@ -99,13 +99,41 @@ describe('splitting a word into its root and endings', () => {
     expect(explain('gelemiyor', '-e signals ability with -mi not + -yor present', 'gelmek').split).toBeNull();
     expect(explain('bana', 'ben changes to ban- before -a to', 'ben').split).toBeNull();
   });
-  it('lets a stem vowel narrow or drop only before -yor, and never down to one letter', () => {
+  // Regression from review: tanıyorum was "tan + ıyor + um", taking the stem's own vowel into the ending.
+  it('keeps a vowel-final stem whole before -yor and shows the ending as yor', () => {
+    expect(explain('tanıyorum', '-ıyor = ongoing present + -um = I', 'tanımak').split).toEqual(
+      { root: 'tanı', rootMeaning: '', endings: [{ text: 'yor', meaning: 'ongoing present' }, { text: 'um', meaning: 'I' }] });
+    expect(cut('okuyor', '-uyor present', 'okumak')).toBe('oku + yor');
+    // The stem's a or e narrows before -yor; the root shows it as the word writes it.
+    expect(cut('anlıyorum', '-ıyor present + -um I', 'anlamak')).toBe('anlı + yor + um');
+    expect(cut('bekliyor', '-iyor present', 'beklemek')).toBe('bekli + yor');
+    expect(cut('söylüyor', 'söyle- tell + -üyor present', 'söylemek')).toBe('söylü + yor');
     expect(cut('istiyor', '-yor present', 'istemek')).toBe('isti + yor');
-    expect(cut('arıyorsun', '-ıyor happening now + -sun you', 'aramak')).toBe('ar + ıyor + sun');
-    expect(cut('diyorum', '-yor present + -um I', 'demek')).toBe('di + yor + um');
-    expect(cut('diyorum', '-iyor present + -um I', 'demek')).toBeNull();
+    expect(cut('arıyorsun', '-ıyor happening now + -sun you', 'aramak')).toBe('arı + yor + sun');
+    expect(cut('diyorum', '-iyor present + -um I', 'demek')).toBe('di + yor + um');
+    // The note names the root without its vowel: still the vowel-final stem, with the note's meaning for the root.
+    expect(explain('istiyorlar', 'ist- want (from iste-) + -iyor ongoing action + -lar they', 'istemek').split).toEqual(
+      { root: 'isti', rootMeaning: 'want (from iste-)', endings: [{ text: 'yor', meaning: 'ongoing action' }, { text: 'lar', meaning: 'they' }] });
+    expect(cut('diyor', 'd- say + -iyor ongoing now', 'demek')).toBe('di + yor');
+  });
+  it('keeps the ending\'s vowel after a consonant-final stem, and treats a vowel-final ending like a stem', () => {
+    expect(cut('geliyor', '-iyor present', 'gelmek')).toBe('gel + iyor');
+    expect(cut('bakıyoruz', 'bak- look + -ıyor ongoing present + -uz we', 'bakmak')).toBe('bak + ıyor + uz');
+    expect(cut('bilmiyorum', 'bil- know + -me not + -iyor present + -um I', 'bilmek')).toBe('bil + mi + yor + um');
+    expect(cut('bilmiyorum', '-mi not + -yor present + -um I', 'bilmek')).toBe('bil + mi + yor + um');
+    expect(cut('yapamıyor', '-ama cannot + -ıyor ongoing', 'yapmak')).toBe('yap + amı + yor');
+    // The note's own cut is kept when it writes the negative as -m-.
+    expect(cut('bilmiyorum', '-m- not + -iyor present + -um I', 'bilmek')).toBe('bil + m + iyor + um');
+  });
+  it('lets a vowel narrow only before -yor, and never drops one', () => {
+    expect(cut('istiyor', '-r general present', 'istemek')).toBeNull();
     expect(cut('odun', '-un your', 'oda')).toBeNull();
     expect(cut('arabım', '-m my', 'araba')).toBeNull();
+    expect(cut('oynuyor', '-yor present', 'oynamak')).toBe('oynu + yor');
+    // Neither alignment fits: the note is shown as text.
+    expect(explain('geliyor', '-uyor present', 'gelmek')).toEqual({ split: null, text: '-uyor present', note: '' });
+    expect(explain('geliyor', '-yor present', 'gelmek').split).toBeNull();
+    expect(explain('tanıyorum', '-iyor present + -um I', 'tanımak').split?.root).toBe('tanı');
   });
   it('shows a remark that names no ending as text, and nothing for empty parts', () => {
     expect(explain('bak', 'Command to one person; no ending', 'bakmak')).toEqual({ split: null, text: 'Command to one person', note: 'no ending' });

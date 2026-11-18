@@ -52,19 +52,22 @@ function piece(raw: string, first: boolean): Piece[] | null {
 }
 
 // Where each ending starts when the endings, in order, cover the word from `from` to its end; null when they don't.
-// One buffer letter the model left out may sit before an ending, and joins it.
-function tile(letters: string, from: number, endings: string[]): number[] | null {
+// One buffer letter the model left out may sit before an ending, and joins it. narrow[k] lets ending k's last vowel narrow.
+function tile(letters: string, from: number, endings: string[], narrow: boolean[]): number[] | null {
   if (!endings.length) return from === letters.length ? [] : null;
   const e = endings[0];
   for (const skip of [0, 1]) {
     if (skip && !BUFFERS.includes(letters[from] ?? ' ')) continue;
     const end = from + skip + e.length;
-    if (!same(e, letters.slice(from + skip, end))) continue;
-    const rest = tile(letters, end, endings.slice(1));
+    if (!same(e, letters.slice(from + skip, end), narrow[0])) continue;
+    const rest = tile(letters, end, endings.slice(1), narrow.slice(1));
     if (rest) return [from, ...rest];
   }
   return null;
 }
+
+const VOWELS = 'aeıioöuü';
+const endsInVowel = (s: string) => VOWELS.includes(s[s.length - 1] ?? ' ');
 
 export function explain(word: string, parts: string, base = ''): Explained {
   const all = parts.trim();
@@ -91,17 +94,24 @@ export function explain(word: string, parts: string, base = ''): Explained {
   // The root is known before the cut: the one the note names, else the dictionary form (a verb's without -mek or -mak).
   // The word must start with it, allowing a softened last consonant. A cut that merely rebuilds the spelling could put the boundary in the wrong place (Bunda + n for bu + n + dan).
   const dict = lower(base);
-  const stems = rootPiece ? [lower(rootPiece.text)] : dict ? [dict, ...(/m[ae]k$/.test(dict) ? [dict.slice(0, -3)] : [])] : [];
-  // A stem's last vowel narrows or drops only before -yor (iste- + -yor, ara- + -ıyor), so only then is that allowed.
-  const first = lower(endings[0].text), narrow = /^yor/.test(first), drop = /^[ıiuü]yor/.test(first);
+  const verb = /m[ae]k$/.test(dict) ? dict.slice(0, -3) : '';
+  const texts = endings.map(e => lower(e.text));
+  let stems = rootPiece ? [lower(rootPiece.text)] : dict ? [dict, ...(verb ? [verb] : [])] : [];
+  // A note that names the root without its last vowel before -iyor ("ist- want + -iyor") means the same vowel-final stem.
+  if (rootPiece && endsInVowel(verb) && verb.slice(0, -1) === stems[0] && /^[ıiuü]yor/.test(texts[0])) stems = [verb];
+  // Before -yor a piece that ends in a vowel keeps that vowel, written as the word has it (iste- → isti, -me → mi), and the
+  // ending is "yor" even when the note writes -ıyor, -iyor, -uyor or -üyor. After a consonant the ending keeps its vowel (gel + iyor).
   let starts: number[] | null = null;
   for (const stem of stems) {
-    const lengths = [stem.length, ...(drop && stem.length > 2 && 'aeıioöuü'.includes(stem[stem.length - 1]) ? [stem.length - 1] : [])];
-    for (const n of lengths) {
-      if (n < 1 || !(n === stem.length ? same(stem, letters.slice(0, n), narrow) : letters.startsWith(stem.slice(0, n)))) continue;
-      starts = tile(letters, n, endings.map(e => lower(e.text)));
-      if (starts) break;
+    const cut = [...texts], narrow = texts.map(() => false);
+    let stemNarrows = false;
+    for (let k = 0; k < cut.length; k++) {
+      if (!/^[ıiuü]?yor/.test(cut[k]) || !endsInVowel(k ? cut[k - 1] : stem)) continue;
+      cut[k] = cut[k].replace(/^[ıiuü](?=yor)/, '');
+      if (k) narrow[k - 1] = true; else stemNarrows = true;
     }
+    if (!same(stem, letters.slice(0, stem.length), stemNarrows)) continue;
+    starts = tile(letters, stem.length, cut, narrow);
     if (starts) break;
   }
   if (!starts) return fallback;
