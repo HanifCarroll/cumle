@@ -34,7 +34,7 @@ let filters = loadFilters();
 let queue: Card[] = [], step = 0, selected = -1;
 let total = 0, dueLeft = 0, state: 'loading' | 'ready' | 'error' = 'loading';
 // One generation per filter change: a response from an older generation is ignored.
-let generation = 0, inFlight: AbortController | null = null, loading = false, exhausted = false, cursor = 0, debounce = 0;
+let generation = 0, inFlight: AbortController | null = null, loading = false, exhausted = false, cursor = 0, debounce = 0, dirty = false;
 
 // ---- Answers: shown as done at once, sent in the background, kept in localStorage until the server has them. ----
 const outbox: Answer[] = stored<Answer[]>(OUTBOX_KEY, []).filter(a => Number.isSafeInteger(a?.id) && (a.result === 'again' || a.result === 'known'));
@@ -118,8 +118,11 @@ function filtersChanged() {
   paintFilters();
   $('card').classList.add('stale');
   $('match').textContent = 'Counting…';
+  // The first change after a pause loads at once; changes that follow within the debounce window are coalesced into one request.
+  const quiet = !debounce;
   clearTimeout(debounce);
-  debounce = window.setTimeout(() => void load(true), DEBOUNCE_MS);
+  debounce = window.setTimeout(() => { debounce = 0; if (dirty) void load(true); dirty = false; }, DEBOUNCE_MS);
+  if (quiet) void load(true); else dirty = true;
 }
 
 // ---- Rendering ----
