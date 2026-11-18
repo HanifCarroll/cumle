@@ -1,5 +1,6 @@
 #!/bin/bash
-# Pro LaunchAgent com.hanif.cumle-sync (every 6 h): finish any pending translation, then upload changed rows.
+# Pro LaunchAgent com.hanif.cumle-sync (every 6 h): finish any pending translation, upload changed rows, then generate and
+# upload word breakdowns (breakdown.ts on GPT-6.2 Sol, normal tier, resumable, A1 first; most of a day per run).
 # translate.ts (GPT-6.1 Sol, medium, fast tier) translates never-translated sentences first, then redoes rows from
 # models outside KEEP; it logs the ChatGPT weekly meter but stops only on a provider refusal, so this resumes it later. export.ts keeps under 40k D1 rows a day.
 # Translation runs in the foreground: launchd kills a backgrounded child when this script exits (no AbandonProcessGroup),
@@ -19,3 +20,9 @@ if ! pgrep -f "bun pipeline/translate.ts" >/dev/null; then
   fi
 fi
 bun pipeline/export.ts --apply
+if ! pgrep -f "bun pipeline/breakdown.ts" >/dev/null; then
+  rc=0
+  caffeinate -i bun pipeline/breakdown.ts --model openai/gpt-6.2-sol --thinking medium >> data/breakdown.log 2>&1 || rc=$?
+  echo "breakdown exited $rc"
+fi
+bun pipeline/export-breakdown.ts --apply
