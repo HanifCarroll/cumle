@@ -23,7 +23,8 @@ ${JSON.stringify(items.map(({ n, tr, en }) => (en ? { n, tr, en } : { n, tr })))
 export function parseResult(text: string, items: Item[]): Result[] {
   const start = text.indexOf('['), end = text.lastIndexOf(']');
   if (start < 0 || end < start) throw new Error('no JSON array in output');
-  const arr = JSON.parse(text.slice(start, end + 1));
+  // GPT-6.1 Sol sometimes drops a row's opening `{"` (` n":81,...`), which broke the same batch on every retry.
+  const arr = JSON.parse(text.slice(start, end + 1).replace(/^(\s*)n":/gm, '$1{"n":'));
   if (!Array.isArray(arr)) throw new Error('output is not an array');
   const byN = new Map<number, any>();
   for (const x of arr) if (x && typeof x.n === 'number') byN.set(x.n, x);
