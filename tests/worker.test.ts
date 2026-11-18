@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { Miniflare } from 'miniflare';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import app from '../src/index';
 
@@ -22,13 +22,14 @@ const rows = [
 beforeAll(async () => {
   mf = new Miniflare({ modules: true, script: 'export default {fetch(){return new Response("")}}', compatibilityDate: '2026-07-30', d1Databases: ['DB'] });
   db = (await mf.getD1Database('DB')) as unknown as D1Database;
-  for (const s of readFileSync('migrations/0001_initial.sql', 'utf8').replace(/--.*$/gm, '').split(';').map(s => s.trim()).filter(Boolean)) await db.prepare(s).run();
+  // Migrations run as wrangler runs them: whole files, so trigger bodies (which contain semicolons) stay intact.
+  for (const f of readdirSync('migrations').sort()) await db.exec(readFileSync(`migrations/${f}`, 'utf8').replace(/--.*$/gm, '').replace(/\s*\n\s*/g, ' '));
 });
 afterAll(() => mf.dispose());
 beforeEach(async () => {
   await db.batch([db.prepare('DELETE FROM sentences'), db.prepare('DELETE FROM reviews'), db.prepare('DELETE FROM meta')]);
   await db.batch(rows.map(([id, tr, lit, col, level, type, words, eps]) =>
-    db.prepare('INSERT INTO sentences VALUES (?,?,?,?,?,?,?,?,?,?)').bind(id, tr, lit, col, level, type, words, eps.length, JSON.stringify(eps), JSON.stringify(eps.map(e => [e, 1000, 2000])))));
+    db.prepare('INSERT INTO sentences (id, tr, literal, colloquial, level, type, words, n_occ, eps, occ) VALUES (?,?,?,?,?,?,?,?,?,?)').bind(id, tr, lit, col, level, type, words, eps.length, JSON.stringify(eps), JSON.stringify(eps.map(e => [e, 1000, 2000])))));
   await db.prepare("INSERT INTO meta VALUES ('levels', ?), ('total', '5'), ('episodes', '[[3,3],[70,3]]')").bind(JSON.stringify({ A1: 3, A2: 1, B1: 1 })).run();
 });
 
@@ -69,7 +70,7 @@ describe('cards', () => {
   });
   it('returns full card fields', async () => {
     const r = await (await call('/api/cards?levels=B1')).json() as any;
-    expect(r.cards[0]).toEqual({ id: 3, tr: 'Gelince haber ver.', literal: 'come-when news give.', colloquial: 'Let me know when you get here.', level: 'B1', type: 'imperative', words: 3, n_occ: 1, eps: [70], occ: [[70, 1000, 2000]], review: null });
+    expect(r.cards[0]).toEqual({ id: 3, tr: 'Gelince haber ver.', literal: 'come-when news give.', colloquial: 'Let me know when you get here.', level: 'B1', type: 'imperative', words: 3, n_occ: 1, eps: [70], occ: [[70, 1000, 2000]], breakdown: null, review: null });
   });
   it('rejects invalid filters', async () => {
     for (const q of ['levels=Z9', 'types=poem', 'ep=abc', 'len=huge']) expect((await call('/api/cards?' + q)).status).toBe(400);
