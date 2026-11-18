@@ -19,8 +19,8 @@ Input:
 ${JSON.stringify(items.map(({ n, tr, en }) => (en ? { n, tr, en } : { n, tr })))}`;
 }
 
-// Validates each row; drops bad rows, but rejects the batch when more than 10% are bad.
-export function parseResult(text: string, items: Item[]): Result[] {
+// The model's JSON array of {n, ...} rows, keyed by n.
+export function parseRows(text: string): Map<number, any> {
   const start = text.indexOf('['), end = text.lastIndexOf(']');
   if (start < 0 || end < start) throw new Error('no JSON array in output');
   // GPT-6.1 Sol sometimes drops a row's opening `{"` (` n":81,...`), which broke the same batch on every retry.
@@ -28,6 +28,15 @@ export function parseResult(text: string, items: Item[]): Result[] {
   if (!Array.isArray(arr)) throw new Error('output is not an array');
   const byN = new Map<number, any>();
   for (const x of arr) if (x && typeof x.n === 'number') byN.set(x.n, x);
+  return byN;
+}
+
+// Accept a batch with a few bad rows; the next run retries only those.
+export function tooManyBad(bad: number, total: number): boolean { return bad > Math.max(3, total * 0.1); }
+
+// Validates each row; drops bad rows, but rejects the batch when more than 10% are bad.
+export function parseResult(text: string, items: Item[]): Result[] {
+  const byN = parseRows(text);
   const out: Result[] = [];
   const missing: number[] = [];
   for (const item of items) {
@@ -38,7 +47,6 @@ export function parseResult(text: string, items: Item[]): Result[] {
     if (!x || !LEVELS.includes(level as any) || !TYPES.includes(type as any) || !literal || !colloquial) { missing.push(item.n); continue; }
     out.push({ id: item.id, level, type, literal, colloquial });
   }
-  // Accept a batch with a few bad rows; the next run retries only those.
-  if (missing.length > Math.max(3, items.length * 0.1)) throw new Error(`${missing.length} invalid or missing results`);
+  if (tooManyBad(missing.length, items.length)) throw new Error(`${missing.length} invalid or missing results`);
   return out;
 }
