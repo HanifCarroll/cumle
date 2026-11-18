@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runBreakdown, type PiResult } from '../pipeline/breakdown';
+import { parsePiOutput, runBreakdown, type PiResult } from '../pipeline/breakdown';
 import { errorKind, EXIT_REFUSED, takeLock } from '../pipeline/breakdown-state';
 
 // Synthetic sentences only, with a fake Pi runner.
@@ -128,7 +128,101 @@ describe('exit codes and transient errors', () => {
   });
   it('classifies errors', () => {
     expect(['429', 'rate limit reached', 'insufficient credits', 'quota exceeded', 'HTTP 402'].map(errorKind)).toEqual(Array(5).fill('refusal'));
-    expect(['overloaded', 'HTTP 502 Bad Gateway', 'timed out after 20 minutes', 'fetch failed', 'ECONNRESET', 'no output (exit 1): '].map(errorKind)).toEqual(Array(6).fill('transient'));
-    expect(errorKind('invalid model id')).toBe('other');
+    expect(['overloaded', 'HTTP 502 Bad Gateway', 'timed out after 20 minutes', 'fetch failed', 'ECONNRESET'].map(errorKind)).toEqual(Array(5).fill('transient'));
+    expect(['invalid model id', 'pi exited 1 with no reply: (no stderr)'].map(errorKind)).toEqual(['other', 'other']);
+  });
+});
+
+// Pi --mode json lines for one assistant message.
+const event = (m: object) => JSON.stringify({ type: 'message_end', message: { role: 'assistant', provider: 'openai', content: [], ...m } });
+
+describe('Pi output', () => {
+  it('uses only the last assistant message_end, so a Pi-internal retry after an overload stores the rows with one call', async () => {
+    const calls: string[] = [];
+    const runPi = async (p: string) => {
+      calls.push(p);
+      if (p === 'Reply with []') return { text: '[]', provider: 'openai' };
+      const out = [event({ errorMessage: 'Our servers are currently overloaded.' }), event({ content: [{ type: 'text', text: answer(p) }], usage: { input: 1, output: 2 } })].join('\n');
+      return parsePiOutput(out, '', 0);
+    };
+    const { code } = await run(runPi);
+    expect(code).toBe(0);
+    expect(calls).toHaveLength(2); // probe + one batch call
+    expect(q('SELECT COUNT(*) n FROM breakdowns')).toEqual([{ n: 4 }]);
+    expect(q('SELECT tokens, error FROM breakdown_runs')).toEqual([{ tokens: '{"in":1,"out":2}', error: null }]);
+  });
+  it('classifies stderr when Pi exits without a reply', () => {
+    const kind = (stderr: string) => errorKind(parsePiOutput('', stderr, 1).error!);
+    expect(kind('Error: 503 Service Unavailable')).toBe('transient');
+    expect(kind('Error: 429 rate limit exceeded')).toBe('refusal');
+    expect(kind('Error: not logged in to openai; run pi login')).toBe('other');
+    expect(kind('Unknown model openai/gpt-x')).toBe('other');
+    expect(kind('')).toBe('other');
+  });
+  it('an unexplained Pi exit stops the run with exit 1 after one call', async () => {
+    const f = fake([() => parsePiOutput('', 'Error: authentication failed', 1)], ok());
+    const { code, logs } = await run(f.runPi);
+    expect(code).toBe(1);
+    expect(f.calls).toHaveLength(2);
+    expect(logs.at(-1)).toContain('STOPPED: unexpected error');
+  });
+});
+
+describe('order of checks', () => {
+  it('a wrong provider is fatal even when its error looks like a refusal or an overload', async () => {
+    const probe429 = async () => ({ text: '', provider: 'openrouter', error: '429 Too Many Requests' });
+    expect((await run(probe429)).code).toBe(1);
+    const f = fake([() => ({ text: '', provider: 'openrouter', error: 'overloaded' })], ok());
+    expect((await run(f.runPi)).code).toBe(1);
+    expect(f.calls).toHaveLength(2); // no backoff retry
+  });
+  it('a worker sleeping in backoff sends nothing after another worker stops the run', async () => {
+    const items = Array.from({ length: 125 }, (_, i) => ({ id: 100 + i, tr: `Söz${i}.` })); // 2 batches
+    sentences.push(...items);
+    try {
+      writeFileSync(join(dir, 'sentences.jsonl'), sentences.map((s, i) => JSON.stringify({ ...s, occ: [[1, i * 1000, i * 1000 + 500]] })).join('\n'));
+      const d = new Database(join(dir, 'llm.sqlite'));
+      for (const s of items) d.run("INSERT INTO results VALUES (?, 'A1', 's', 'l', 'c', 'm', 'b', 't')", [s.id]);
+      d.close();
+      let batchCalls = 0;
+      const runPi = async (p: string): Promise<PiResult> => {
+        if (p === 'Reply with []') return { text: '[]', provider: 'openai' };
+        batchCalls++;
+        if (batchCalls === 1) return { text: '', provider: 'openai', error: 'overloaded' }; // worker 1 backs off
+        await Bun.sleep(5);
+        return { text: '', provider: 'openai', error: 'quota exceeded' }; // worker 2 stops the run
+      };
+      const { code } = await run(runPi, { concurrency: 2, backoffMs: [50, 50, 50] });
+      expect(code).toBe(EXIT_REFUSED);
+      expect(batchCalls).toBe(2);
+    } finally { sentences.splice(4); }
+  });
+});
+
+describe('undecodable output', () => {
+  it('charges no attempt, splits the batch, and isolates the one sentence the model cannot answer', async () => {
+    const items = Array.from({ length: 36 }, (_, i) => ({ id: 100 + i, tr: `Söz${i}.` }));
+    sentences.splice(0, 4, ...items);
+    try {
+      writeFileSync(join(dir, 'sentences.jsonl'), sentences.map((s, i) => JSON.stringify({ ...s, occ: [[1, i * 1000, i * 1000 + 500]] })).join('\n'));
+      const d = new Database(join(dir, 'llm.sqlite'));
+      d.run('DELETE FROM results');
+      for (const s of items) d.run("INSERT INTO results VALUES (?, 'A1', 's', 'l', 'c', 'm', 'b', 't')", [s.id]);
+      d.close();
+      const sizes: number[] = [];
+      // Any batch containing Söz7 comes back truncated.
+      const f = fake([], p => {
+        const n = JSON.parse(p.slice(p.lastIndexOf('Input:\n') + 7)).length;
+        sizes.push(n);
+        return p.includes('"Söz7."') ? { text: '[{"n":1,"words":[{"w":"x"', provider: 'openai' } : { text: answer(p), provider: 'openai' };
+      });
+      const { code } = await run(f.runPi);
+      expect(code).toBe(0);
+      // 36 → halves of 18; the bad 18 → halves of 9; the bad 9 (≤ 15) → single sentences; then the good 9 and the good 18.
+      expect(sizes).toEqual([36, 18, 9, ...Array(9).fill(1), 9, 18]);
+      expect(q('SELECT id, attempts FROM breakdown_attempts')).toEqual([{ id: 107, attempts: 1 }]);
+      expect(q('SELECT COUNT(*) n FROM breakdowns')).toEqual([{ n: 35 }]);
+      expect(q('SELECT COUNT(*) n FROM breakdown_runs WHERE error LIKE \'undecodable%\'')).toEqual([{ n: 4 }]);
+    } finally { sentences.splice(0, sentences.length, { id: 1, tr: 'Bir iki.' }, { id: 2, tr: 'Üç.' }, { id: 3, tr: 'Dört beş altı.' }, { id: 4, tr: 'Yedi.' }); }
   });
 });

@@ -8,8 +8,9 @@ export const EXIT_REFUSED = 75;
 export const MAX_ATTEMPTS = 3;
 
 const REFUSAL = /rate.?limit|usage.?limit|credits|quota|billing|payment|\b402\b|\b429\b/i;
-// Worth retrying the same batch: overload, 5xx, timeouts (a killed Pi gives no output), and network errors.
-const TRANSIENT = /overloaded|\b5\d\d\b|server error|bad gateway|service unavailable|timed? ?out|timeout|ECONN|ENOTFOUND|EAI_AGAIN|socket|network|fetch failed|no output/i;
+// Worth retrying the same batch: overload, 5xx, timeouts, and network errors. Anything else (an auth or login error, an unknown
+// model, a crash with no recognizable message) is fatal.
+const TRANSIENT = /overloaded|\b5\d\d\b|server error|bad gateway|service unavailable|timed? ?out|timeout|ECONN|ENOTFOUND|EAI_AGAIN|socket|network|fetch failed/i;
 export function errorKind(error: string): 'refusal' | 'transient' | 'other' {
   return REFUSAL.test(error) ? 'refusal' : TRANSIENT.test(error) ? 'transient' : 'other';
 }

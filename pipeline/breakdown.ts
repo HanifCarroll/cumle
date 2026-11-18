@@ -14,7 +14,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { clearExhausted, errorKind, EXIT_REFUSED, exhaustedIds, initAttempts, MAX_ATTEMPTS, recordFailures, releaseLock, takeLock } from './breakdown-state';
 import { parseChatgptUsage, type Sentence } from './plan';
-import { buildBreakdownPrompt, planBreakdown, validateBreakdown } from './words';
+import { buildBreakdownPrompt, planBreakdown, validateBreakdown, type BdBatch } from './words';
 
 export type PiResult = { text: string; provider?: string; tokens?: any; error?: string };
 export type RunOpts = {
@@ -25,7 +25,7 @@ export type RunOpts = {
   log?: (s: string) => void;
 };
 
-const MAX_WORDS = 500, MAX_ITEMS = 120; // a 500-word A1/A2 batch took about 13k output tokens and 4.5 minutes
+const MAX_WORDS = 500, MAX_ITEMS = 120, SPLIT_MIN = 15; // a 500-word A1/A2 batch took about 13k output tokens and 4.5 minutes
 
 // Returns the exit code.
 export async function runBreakdown(o: RunOpts): Promise<number> {
@@ -45,7 +45,8 @@ async function generate(o: RunOpts, log: (s: string) => void): Promise<number> {
   db.run('PRAGMA journal_mode=WAL'); db.run('PRAGMA busy_timeout=10000');
   db.run('CREATE TABLE IF NOT EXISTS breakdowns(id INTEGER PRIMARY KEY, words TEXT NOT NULL, model TEXT NOT NULL, batch TEXT NOT NULL, at TEXT NOT NULL)');
   db.run('CREATE TABLE IF NOT EXISTS breakdown_runs(batch TEXT, at TEXT, ok INTEGER, got INTEGER, sent INTEGER, usage REAL, secs INTEGER, tokens TEXT, error TEXT)');
-  try { db.run('ALTER TABLE breakdown_runs ADD COLUMN exhausted TEXT'); } catch {} // JSON ids that reached the attempt limit in this batch
+  // JSON ids that reached the attempt limit in this batch. Only an existing column is ignored.
+  try { db.run('ALTER TABLE breakdown_runs ADD COLUMN exhausted TEXT'); } catch (e) { if (!/duplicate column/i.test(String(e))) throw e; }
   initAttempts(db);
   if (o.retryExhausted) log(`--retry-exhausted: cleared ${clearExhausted(db)} sentences`);
   const done = new Set((db.query('SELECT id FROM breakdowns').all() as { id: number }[]).map(r => r.id));
@@ -60,6 +61,7 @@ async function generate(o: RunOpts, log: (s: string) => void): Promise<number> {
     log(`ChatGPT weekly usage ${await meter()}`);
     // One tiny call: the openai/* id must reach the ChatGPT-login provider (not OpenRouter), and the call must work.
     const probe = await runPi('Reply with []');
+    if (probe.provider && probe.provider !== 'openai') { log(`STOPPED before start: provider is ${probe.provider}, not openai ${probe.error ?? ''}`.slice(0, 300)); return 1; }
     if (probe.error && errorKind(probe.error) === 'refusal') { log(`STOPPED before start: provider refused: ${probe.error.slice(0, 200)}`); return EXIT_REFUSED; }
     if (probe.provider !== 'openai' || probe.error) { log(`STOPPED before start: probe failed: provider ${probe.provider ?? 'unknown'} ${probe.error ?? ''}`.slice(0, 300)); return 1; }
   }
@@ -68,6 +70,13 @@ async function generate(o: RunOpts, log: (s: string) => void): Promise<number> {
   let next = 0, started = 0, stop = '', code = 0;
   const exhaustedNow: number[] = [];
 
+  // An undecodable batch is retried in halves (front of the queue) down to SPLIT_MIN sentences, then one sentence at a time,
+  // so the attempt is charged only to a single sentence whose output still can't be decoded.
+  const split = (b: BdBatch): BdBatch[] => {
+    const parts = b.items.length > SPLIT_MIN ? [b.items.slice(0, Math.ceil(b.items.length / 2)), b.items.slice(Math.ceil(b.items.length / 2))] : b.items.map(i => [i]);
+    return parts.map((items, k) => ({ name: `${b.name}-${b.items.length > SPLIT_MIN ? 'ab'[k] : 's' + (k + 1)}`, items: items.map((it, j) => ({ ...it, n: j + 1 })) }));
+  };
+
   async function worker() {
     while (!stop && next < batches.length && started < maxBatches) {
       const b = batches[next++]; started++;
@@ -75,9 +84,10 @@ async function generate(o: RunOpts, log: (s: string) => void): Promise<number> {
       let r: PiResult = { text: '' };
       for (let attempt = 0; ; attempt++) {
         r = await runPi(buildBreakdownPrompt(b.items));
-        if (!r.error || errorKind(r.error) !== 'transient' || attempt >= backoffMs.length || stop) break;
+        if ((r.provider && r.provider !== 'openai') || !r.error || errorKind(r.error) !== 'transient' || attempt >= backoffMs.length) break;
         log(`${b.name} transient error, retry ${attempt + 1} in ${backoffMs[attempt] / 1000}s: ${r.error.slice(0, 200)}`);
         await Bun.sleep(backoffMs[attempt]);
+        if (stop) break; // another worker stopped the run while this one slept: send nothing more
       }
       writeFileSync(join(data, 'raw', `${b.name}.txt`), r.text);
       let got = 0, error = r.error ?? '', exhausted: number[] = [];
@@ -90,11 +100,13 @@ async function generate(o: RunOpts, log: (s: string) => void): Promise<number> {
       } else {
         const v = validateBreakdown(r.text, b.items);
         const at = new Date().toISOString();
-        const reasons = new Map(v.failed.map(id => [id, v.error ?? 'words do not align with tr or empty base/meaning']));
         db.transaction(() => { for (const x of v.rows) insert.run(x.id, JSON.stringify(x.words), model, b.name, at); })();
-        exhausted = recordFailures(db, [...reasons].map(([id, e]) => ({ id, error: e })), at);
+        let charged = v.failed.map(id => ({ id, error: v.error ?? 'words do not align with tr or empty base/meaning' }));
+        if (v.undecodable && b.items.length === 1) charged = [{ id: b.items[0].id, error: v.error! }];
+        else if (v.undecodable) { const parts = split(b); batches.splice(next, 0, ...parts); error = `${v.error} (retrying as ${parts.length} smaller batches)`; }
+        exhausted = recordFailures(db, charged, at);
         exhaustedNow.push(...exhausted);
-        got = v.rows.length; error = v.error ?? '';
+        got = v.rows.length; error ||= v.error ?? '';
       }
       const secs = Math.round((Date.now() - t0) / 1000);
       const usage = await meter();
@@ -128,6 +140,22 @@ async function meter(): Promise<number | null> {
   try { return await chatgptUsage(); } catch (e) { console.log(`ChatGPT meter unreadable: ${String(e).slice(0, 200)}`); return null; }
 }
 
+// Pi retries internally, so one process can print an overloaded assistant message_end and then a successful one: only the
+// last assistant message_end counts. With none, Pi's stderr decides (errorKind: transient, refusal, or fatal).
+export function parsePiOutput(stdout: string, stderr: string, exitCode: number | null, timedOut = false): PiResult {
+  let last: any;
+  for (const line of stdout.split('\n')) {
+    if (!line.startsWith('{"type":"message_end"')) continue;
+    const m = JSON.parse(line).message;
+    if (m?.role === 'assistant') last = m;
+  }
+  if (timedOut) return { text: '', error: 'timed out after 20 minutes' };
+  if (!last) return { text: '', error: `pi exited ${exitCode} with no reply: ${stderr.trim().slice(-300) || '(no stderr)'}` };
+  const text = (last.content ?? []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('');
+  const tokens = last.usage ? { in: last.usage.input, out: last.usage.output, cr: last.usage.cacheRead, cw: last.usage.cacheWrite } : undefined;
+  return { text, provider: last.provider, tokens, error: last.errorMessage || undefined };
+}
+
 function piRunner(model: string, thinking: string, fast: boolean) {
   return async (prompt: string): Promise<PiResult> => {
     const proc = Bun.spawn(['pi', '-p', '--model', model, '--thinking', thinking, '--mode', 'json', '--no-tools', '--no-skills', '--no-context-files', '--no-mcp', '--no-prompt-templates', '--no-session',
@@ -137,19 +165,7 @@ function piRunner(model: string, thinking: string, fast: boolean) {
     const timer = setTimeout(() => { timedOut = true; proc.kill(); }, 20 * 60 * 1000);
     const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
     await proc.exited; clearTimeout(timer);
-    let text = '', error: string | undefined, tokens: any, provider: string | undefined;
-    for (const line of out.split('\n')) {
-      if (!line.startsWith('{"type":"message_end"')) continue;
-      const m = JSON.parse(line).message;
-      if (m?.role !== 'assistant') continue;
-      text = (m.content ?? []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('');
-      provider = m.provider;
-      if (m.errorMessage) error = m.errorMessage;
-      if (m.usage) tokens = { in: m.usage.input, out: m.usage.output, cr: m.usage.cacheRead, cw: m.usage.cacheWrite };
-    }
-    if (timedOut) error = 'timed out after 20 minutes';
-    if (!text && !error) error = `no output (exit ${proc.exitCode}): ${err.slice(-300)}`;
-    return { text, provider, tokens, error };
+    return parsePiOutput(out, err, proc.exitCode, timedOut);
   };
 }
 

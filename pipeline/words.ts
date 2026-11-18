@@ -46,11 +46,12 @@ export function checkWords(tr: string, words: unknown): Word[] | null {
   return out;
 }
 
-// A batch's valid rows and the ids that failed validation (all of them when the output isn't a JSON array).
-// error is set when the batch is rejected as a whole (more than 10% failed, like parseResult); then nothing is stored.
-export function validateBreakdown(text: string, items: BdItem[]): { rows: { id: number; words: Word[] }[]; failed: number[]; error?: string } {
+// A batch's valid rows and the ids whose own entry failed validation. error is set when the batch is rejected as a whole
+// (more than 10% failed, like parseResult); then nothing is stored. Output that isn't a JSON array at all (truncated, prose)
+// is undecodable: no sentence's entry can be blamed, so failed is empty.
+export function validateBreakdown(text: string, items: BdItem[]): { rows: { id: number; words: Word[] }[]; failed: number[]; error?: string; undecodable?: true } {
   let byN: Map<number, any>;
-  try { byN = parseRows(text); } catch (e) { return { rows: [], failed: items.map(i => i.id), error: String(e).slice(0, 300) }; }
+  try { byN = parseRows(text); } catch (e) { return { rows: [], failed: [], error: `undecodable output: ${String(e).slice(0, 280)}`, undecodable: true }; }
   const rows: { id: number; words: Word[] }[] = [], failed: number[] = [];
   for (const item of items) {
     const words = checkWords(item.tr, byN.get(item.n)?.words);

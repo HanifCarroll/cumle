@@ -64,7 +64,7 @@ describe('validateBreakdown', () => {
     expect(v.rows).toEqual([]);
     expect(v.failed).toEqual([100, 101, 102, 103]); // only the sentences that failed, not their valid neighbours
     expect(v.error).toContain('4 of 10');
-    expect(validateBreakdown('no json', items).failed).toHaveLength(10);
+    expect(validateBreakdown('no json', items)).toMatchObject({ rows: [], failed: [], undecodable: true }); // no sentence is blamed
   });
   it('sends the fixed prompt followed by the items', () => {
     const p = buildBreakdownPrompt(items.slice(0, 1));
