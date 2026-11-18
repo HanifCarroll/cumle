@@ -20,9 +20,13 @@ if ! pgrep -f "bun pipeline/translate.ts" >/dev/null; then
   fi
 fi
 bun pipeline/export.ts --apply
-if ! pgrep -f "bun pipeline/breakdown.ts" >/dev/null; then
-  rc=0
-  caffeinate -i bun pipeline/breakdown.ts --model openai/gpt-6.2-sol --thinking medium >> data/breakdown.log 2>&1 || rc=$?
-  echo "breakdown exited $rc"
+# breakdown.ts also takes data/breakdown.lock; this pgrep guard covers a generator started before the lock existed.
+# Exit 75 is a provider refusal (quota, credits), which the next run resumes; any other nonzero exit is a broken run. The
+# checkpointed rows upload either way, then this script exits with the generator's status so launchd shows the failure.
+bd=0
+if ! pgrep -f "pipeline/breakdown.ts" >/dev/null; then
+  caffeinate -i bun pipeline/breakdown.ts --model openai/gpt-6.2-sol --thinking medium >> data/breakdown.log 2>&1 || bd=$?
+  echo "breakdown exited $bd"
 fi
 bun pipeline/export-breakdown.ts --apply
+if [ "$bd" -ne 0 ] && [ "$bd" -ne 75 ]; then exit "$bd"; fi
