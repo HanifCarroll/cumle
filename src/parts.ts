@@ -2,7 +2,8 @@
 // of the written word, for the word card. The split is shown only when the pieces rebuild the word; otherwise the text is.
 export type Ending = { text: string; meaning: string };
 export type Explained = {
-  // The written word cut into its root and endings, in order; null when `parts` has no endings or they don't fit the word.
+  // The written word cut into its root and endings, in order; null when `parts` has no endings, they don't fit the word,
+  // or the root they leave is not the dictionary form.
   split: { root: string; rootMeaning: string; endings: Ending[] } | null;
   // `parts` as plain text (without the note), shown when there is no split. Empty when there is nothing to say.
   text: string;
@@ -17,7 +18,7 @@ const BUFFERS = 'yns';
 const SOFT: Record<string, string> = { p: 'b', ç: 'c', t: 'd', k: 'ğg' };
 const NARROW: Record<string, string> = { a: 'ıu', e: 'iü' };
 const lower = (s: string) => s.toLocaleLowerCase('tr').replace(APOSTROPHE, '');
-const tidy = (s: string) => s.trim().replace(/^(?:[:=,]|means\b)\s*/, '').replace(/[.,;]$/, '').replace(/^["“‘'](.*)["”’']$/, '$1').trim();
+const tidy = (s: string) => s.trim().replace(/^(?:[:=,]|means\b)\s*/, '').replace(/[.,;]$/, '').replace(/^["“‘'(](.*)["”’')]$/, '$1').trim();
 
 // Whether `piece` (as the model wrote it) is what the word has at that spot, allowing a softened last consonant.
 function same(piece: string, written: string, narrow = false): boolean {
@@ -27,18 +28,42 @@ function same(piece: string, written: string, narrow = false): boolean {
 }
 
 type Piece = { kind: 'root' | 'ending'; text: string; meaning: string };
+const ENDING = /^[-‑–]\s?([\p{L}'’‘]+)-?(?=$|[\s:=,])(.*)$/u;
+const MENTION = /(?:^|\s)[-‑–]([\p{L}'’‘]+)-?(?=$|[\s:=,])/gu;
 
 // "-ya to or into" → an ending; "çık- go out" or a leading "ben I" → the root. Anything else can't be placed.
-function piece(raw: string, first: boolean): Piece | null {
+function piece(raw: string, first: boolean): Piece[] | null {
   const s = raw.trim();
-  let m = s.match(/^[-‑–]\s?([\p{L}'’‘]+)-?(?=$|[\s:=,])(.*)$/u);
-  if (m) return { kind: 'ending', text: m[1], meaning: tidy(m[2]) };
+  let m = s.match(ENDING);
+  if (m) {
+    // "-n- links o to -u, which marks the object": a linking letter described by the ending it leads to is two endings.
+    const more = [...m[2].matchAll(MENTION)];
+    if (more.length && !(BUFFERS.includes(m[1].toLowerCase()) && more.length === 1)) return null;
+    if (!more.length) return [{ kind: 'ending', text: m[1], meaning: tidy(m[2]) }];
+    const after = tidy(m[2].slice(more[0].index + more[0][0].length)).replace(/^(?:which|that|meaning)\s+/, '');
+    return [{ kind: 'ending', text: m[1], meaning: 'linking sound' }, { kind: 'ending', text: more[0][1], meaning: after }];
+  }
   // "linking y": a buffer letter the model named in words.
   m = s.match(/^link(?:ing)? -?([yns])-?$/i);
-  if (m) return { kind: 'ending', text: m[1].toLowerCase(), meaning: 'linking sound' };
+  if (m) return [{ kind: 'ending', text: m[1].toLowerCase(), meaning: 'linking sound' }];
   if (!first) return null;
   m = s.match(/^([\p{L}'’‘]+)-(?=$|[\s:=,])(.*)$/u) ?? s.match(/^([\p{L}'’‘]+)(\s.*)$/u);
-  return m ? { kind: 'root', text: m[1], meaning: tidy(m[2]) } : null;
+  return m ? [{ kind: 'root', text: m[1], meaning: tidy(m[2]) }] : null;
+}
+
+// Where each ending starts when the endings, in order, cover the word from `from` to its end; null when they don't.
+// One buffer letter the model left out may sit before an ending, and joins it.
+function tile(letters: string, from: number, endings: string[]): number[] | null {
+  if (!endings.length) return from === letters.length ? [] : null;
+  const e = endings[0];
+  for (const skip of [0, 1]) {
+    if (skip && !BUFFERS.includes(letters[from] ?? ' ')) continue;
+    const end = from + skip + e.length;
+    if (!same(e, letters.slice(from + skip, end))) continue;
+    const rest = tile(letters, end, endings.slice(1));
+    if (rest) return [from, ...rest];
+  }
+  return null;
 }
 
 export function explain(word: string, parts: string, base = ''): Explained {
@@ -50,10 +75,11 @@ export function explain(word: string, parts: string, base = ''): Explained {
   if (cut >= 0) { main = all.slice(0, all[cut] === ';' ? cut : cut + 1); note = all.slice(cut + 1).trim(); }
   const fallback: Explained = { split: null, text: tidy(main) ? main.trim() : '', note };
 
-  const pieces = main.split(/\s+\+\s+|[,;]\s+(?=[-‑–]\p{L})/u).map((p, i) => piece(p, i === 0));
-  if (pieces.some(p => !p)) return fallback;
-  const rootPiece = pieces[0]!.kind === 'root' ? pieces[0]! : null;
-  const endings = (rootPiece ? pieces.slice(1) : pieces) as Piece[];
+  const parsed = main.split(/\s+\+\s+|[,;]\s+(?=[-‑–]\p{L})/u).map((p, i) => piece(p, i === 0));
+  if (parsed.some(p => !p)) return fallback;
+  const pieces = parsed.flat() as Piece[];
+  const rootPiece = pieces[0].kind === 'root' ? pieces[0] : null;
+  const endings = rootPiece ? pieces.slice(1) : pieces;
   if (!endings.length || endings.some(e => e.kind !== 'ending')) return fallback;
 
   // Match on the word's letters only, remembering where each sits in the written word (apostrophes stay with what precedes them).
@@ -62,26 +88,23 @@ export function explain(word: string, parts: string, base = ''): Explained {
   const letters = at.map(i => word[i].toLocaleLowerCase('tr')).join('');
   if (letters.length !== at.length) return fallback;
 
-  // From the last ending back to the first: each must sit right before the next, or with one buffer letter between them.
-  const starts: number[] = [];
-  let pos = letters.length;
-  for (let k = endings.length - 1; k >= 0; k--) {
-    const e = lower(endings[k].text);
-    const fits = (end: number) => end - e.length >= 0 && same(e, letters.slice(end - e.length, end));
-    if (!fits(pos)) {
-      if (k === endings.length - 1 || !BUFFERS.includes(letters[pos - 1] ?? ' ') || !fits(pos - 1)) return fallback;
-      starts[k + 1] = --pos;
+  // The root is known before the cut: the one the note names, else the dictionary form (a verb's without -mek or -mak).
+  // The word must start with it, allowing a softened last consonant. A cut that merely rebuilds the spelling could put the boundary in the wrong place (Bunda + n for bu + n + dan).
+  const dict = lower(base);
+  const stems = rootPiece ? [lower(rootPiece.text)] : dict ? [dict, ...(/m[ae]k$/.test(dict) ? [dict.slice(0, -3)] : [])] : [];
+  // A stem's last vowel narrows or drops only before -yor (iste- + -yor, ara- + -ıyor), so only then is that allowed.
+  const first = lower(endings[0].text), narrow = /^yor/.test(first), drop = /^[ıiuü]yor/.test(first);
+  let starts: number[] | null = null;
+  for (const stem of stems) {
+    const lengths = [stem.length, ...(drop && stem.length > 2 && 'aeıioöuü'.includes(stem[stem.length - 1]) ? [stem.length - 1] : [])];
+    for (const n of lengths) {
+      if (n < 1 || !(n === stem.length ? same(stem, letters.slice(0, n), narrow) : letters.startsWith(stem.slice(0, n)))) continue;
+      starts = tile(letters, n, endings.map(e => lower(e.text)));
+      if (starts) break;
     }
-    pos -= e.length;
-    starts[k] = pos;
+    if (starts) break;
   }
-  // What is left is the root. With a root piece (or the dictionary form) to compare, a buffer letter joins the first ending.
-  let rest = letters.slice(0, pos);
-  const named = rootPiece ? lower(rootPiece.text) : '';
-  const stem = named || lower(base).replace(/m[ae]k$/, '');
-  const dropped = named.length - rest.length === 1 && named.startsWith(rest) && 'aeıioöuü'.includes(named[named.length - 1]);
-  if (stem && rest.length === stem.length + 1 && BUFFERS.includes(rest[rest.length - 1]) && same(stem, rest.slice(0, -1), true)) { starts[0] = --pos; rest = rest.slice(0, -1); }
-  if (!rest || (named && !same(named, rest, true) && !dropped)) return fallback;
+  if (!starts) return fallback;
 
   const cutAt = (k: number) => (k < at.length ? at[k] : word.length);
   return {

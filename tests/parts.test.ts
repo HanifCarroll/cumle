@@ -6,7 +6,7 @@ const cut = (word: string, parts: string, base = '') => {
   const s = explain(word, parts, base).split;
   return s && [s.root, ...s.endings.map(e => e.text)].join(' + ');
 };
-const meanings = (word: string, parts: string) => explain(word, parts).split?.endings.map(e => e.meaning);
+const meanings = (word: string, parts: string, base: string) => explain(word, parts, base).split?.endings.map(e => e.meaning);
 
 describe('splitting a word into its root and endings', () => {
   it('cuts one ending off the end of the word', () => {
@@ -18,16 +18,19 @@ describe('splitting a word into its root and endings', () => {
   });
   it('cuts several endings in order and keeps each meaning', () => {
     expect(cut('arkadaşlarıyla', '-lar plural + -ı her + -yla with', 'arkadaş')).toBe('arkadaş + lar + ı + yla');
-    expect(meanings('arkadaşlarıyla', '-lar plural + -ı her + -yla with')).toEqual(['plural', 'her', 'with']);
-    expect(meanings('geldim', '-di: past; -m = I.')).toEqual(['past', 'I']);
-    expect(meanings('evim', '-im means “my”')).toEqual(['my']);
+    expect(meanings('arkadaşlarıyla', '-lar plural + -ı her + -yla with', 'arkadaş')).toEqual(['plural', 'her', 'with']);
+    expect(meanings('geldim', '-di: past; -m = I.', 'gelmek')).toEqual(['past', 'I']);
+    expect(meanings('evim', '-im means “my”', 'ev')).toEqual(['my']);
   });
   it('gives a buffer letter the model left out to the ending after it', () => {
     expect(cut('arabayı', '-ı marks the direct object', 'araba')).toBe('araba + yı');
     expect(cut('evine', '-i his + -e to', 'ev')).toBe('ev + i + ne');
     expect(cut('odası', '-ı its', 'oda')).toBe('oda + sı');
-    // Without a root or dictionary form to compare, the letter stays with the root: still the whole word.
-    expect(cut('arabayı', '-ı marks the direct object')).toBe('arabay + ı');
+    // A noun whose dictionary form ends in -mek is not cut like a verb.
+    expect(cut('yemeğim', '-im my', 'yemek')).toBe('yemeğ + im');
+    // yemeye is ye + me + ye; a note that names only -ye leaves "yeme", which is not the stem, so there is no split.
+    expect(cut('yemeye', '-ye to', 'yemek')).toBeNull();
+    expect(cut('yemeye', '-me turns the verb into a noun + -ye to', 'yemek')).toBe('ye + me + ye');
   });
   it('places a buffer letter the model named, as -y-, or in words', () => {
     expect(cut('Okumayın', '-ma not + -y- links vowels + -ın command', 'okumak')).toBe('Oku + ma + y + ın');
@@ -52,7 +55,7 @@ describe('splitting a word into its root and endings', () => {
   });
   it('puts an idiom note after ";" or a sentence end on its own line', () => {
     expect(explain('oldum', '-du past + -m I; âşık olmak = fall in love', 'olmak')).toMatchObject({ split: { root: 'ol' }, note: 'âşık olmak = fall in love' });
-    expect(explain('bayramlar', 'bayram holiday + -lar plural. İyi bayramlar means “Happy holidays!”')).toMatchObject({ split: { root: 'bayram', rootMeaning: 'holiday' }, note: 'İyi bayramlar means “Happy holidays!”' });
+    expect(explain('bayramlar', 'bayram holiday + -lar plural. İyi bayramlar means “Happy holidays!”', 'bayram')).toMatchObject({ split: { root: 'bayram', rootMeaning: 'holiday' }, note: 'İyi bayramlar means “Happy holidays!”' });
   });
   it('falls back to the text when the pieces do not rebuild the word', () => {
     // The ending is not at the end of the word.
@@ -62,9 +65,47 @@ describe('splitting a word into its root and endings', () => {
     // The root named is not the start of the word.
     expect(explain('gitti', 'gel- come + -ti past', 'gitmek').split).toBeNull();
     // A piece that is neither a root nor an ending, and a gap between two endings that is not a buffer letter.
-    expect(explain('oynuyor', 'oyna- play loses its final a before -uyor present').split).toBeNull();
-    expect(explain('gelebilirim', '-e can + -im I').split).toBeNull();
-    expect(explain('gitti', '-ti past; no separate ending for he')).toMatchObject({ split: { root: 'git' }, note: 'no separate ending for he' });
+    expect(explain('oynuyor', 'oyna- play loses its final a before -uyor present', 'oynamak').split).toBeNull();
+    expect(explain('gelebilirim', '-e can + -im I', 'gelmek').split).toBeNull();
+    expect(explain('gitti', '-ti past; no separate ending for he', 'gitmek')).toMatchObject({ split: { root: 'git' }, note: 'no separate ending for he' });
+  });
+  // Regressions from review: a cut can rebuild the spelling and still put the boundary in the wrong place.
+  it('never accepts a leftover root that is not the dictionary form', () => {
+    // Was "Bunda + n": the linking n is the one after bu, and -dan is the ending it leads to.
+    expect(explain('Bundan', '-n- links to -dan, meaning from', 'bu')).toEqual({
+      split: { root: 'Bu', rootMeaning: '', endings: [{ text: 'n', meaning: 'linking sound' }, { text: 'dan', meaning: 'from' }] }, text: '', note: '',
+    });
+    // Was "Şe + y + e": that y belongs to şey, so the note's claim can't be placed and it is shown as written.
+    expect(explain('Şeye', '-y- linking sound + -e to', 'şey')).toEqual({ split: null, text: '-y- linking sound + -e to', note: '' });
+    // The same word cuts correctly when the note only names the real ending.
+    expect(cut('Şeye', '-e to', 'şey')).toBe('Şey + e');
+    // An ending found at the end of the word, with a leftover that is not the dictionary form.
+    expect(explain('kitabında', '-da in', 'kitap').split).toBeNull();
+    expect(explain('evlerinde', '-de at', 'ev').split).toBeNull();
+    // Nothing to compare the root with: no split.
+    expect(explain('arabayı', '-ı marks the direct object').split).toBeNull();
+    expect(explain("12'de", '-de at', 'on iki').split).toBeNull();
+  });
+  it('cuts bunu and onu style notes at the pronoun, however the note is worded', () => {
+    expect(cut('onu', '-nu marks that as the object', 'o')).toBe('o + nu');
+    expect(cut('onu', '-u marks the object', 'o')).toBe('o + nu');
+    expect(cut('Bunu', '-n- links + -u marks the object', 'bu')).toBe('Bu + n + u');
+    expect(cut('bunu', 'linking n + -u marks the object', 'bu')).toBe('bu + n + u');
+    expect(explain('onu', '-n- links o to -u, which marks the direct object.', 'o').split).toEqual(
+      { root: 'o', rootMeaning: '', endings: [{ text: 'n', meaning: 'linking sound' }, { text: 'u', meaning: 'marks the direct object' }] });
+    expect(explain('Bunlar', '-n- before -lar, which makes it plural', 'bu').split?.endings).toEqual([{ text: 'n', meaning: 'linking sound' }, { text: 'lar', meaning: 'makes it plural' }]);
+    expect(cut('şunu', '-u marks the object; -n- links it to şu', 'şu')).toBeNull();
+    // An ending that mentions another ending is only taken apart when it is a linking letter.
+    expect(explain('gelemiyor', '-e signals ability with -mi not + -yor present', 'gelmek').split).toBeNull();
+    expect(explain('bana', 'ben changes to ban- before -a to', 'ben').split).toBeNull();
+  });
+  it('lets a stem vowel narrow or drop only before -yor, and never down to one letter', () => {
+    expect(cut('istiyor', '-yor present', 'istemek')).toBe('isti + yor');
+    expect(cut('arıyorsun', '-ıyor happening now + -sun you', 'aramak')).toBe('ar + ıyor + sun');
+    expect(cut('diyorum', '-yor present + -um I', 'demek')).toBe('di + yor + um');
+    expect(cut('diyorum', '-iyor present + -um I', 'demek')).toBeNull();
+    expect(cut('odun', '-un your', 'oda')).toBeNull();
+    expect(cut('arabım', '-m my', 'araba')).toBeNull();
   });
   it('shows a remark that names no ending as text, and nothing for empty parts', () => {
     expect(explain('bak', 'Command to one person; no ending', 'bakmak')).toEqual({ split: null, text: 'Command to one person', note: 'no ending' });
@@ -73,7 +114,7 @@ describe('splitting a word into its root and endings', () => {
     expect(explain('ev', '   ')).toEqual({ split: null, text: '', note: '' });
   });
   it('always rebuilds the written word exactly when it gives a split', () => {
-    for (const [w, p, b] of [['Suya', '-ya to', 'su'], ["Leyla'nın", '-nın of', 'Leyla'], ['Okumayın', '-ma not + -y- links + -ın command', 'okumak'], ['IŞIĞI', '-ı object', 'ışık']]) {
+    for (const [w, p, b] of [['Suya', '-ya to', 'su'], ["Leyla'nın", '-nın of', 'Leyla'], ['Okumayın', '-ma not + -y- links + -ın command', 'okumak'], ['IŞIĞI', '-ı object', 'ışık'], ['Bundan', '-n- links to -dan, meaning from', 'bu']]) {
       const s = explain(w, p, b).split!;
       expect(s.root + s.endings.map(e => e.text).join('')).toBe(w);
     }
