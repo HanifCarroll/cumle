@@ -23,7 +23,9 @@ app.all('/api/*', c => c.json({ error: 'not_found' }, 404));
 app.get('*', async c => {
   const res = await c.env.ASSETS.fetch(c.req.raw);
   const headers = new Headers(res.headers);
-  headers.set('Cache-Control', 'private, no-cache');
+  // scripts/build.ts puts a content hash in these names, so the browser never needs to ask for them again.
+  const hashed = res.ok && /\.[0-9a-f]{12}\.(js|css)$/.test(new URL(c.req.url).pathname);
+  headers.set('Cache-Control', hashed ? 'private, max-age=31536000, immutable' : 'private, no-cache');
   headers.set('Content-Security-Policy', CSP);
   return new Response(res.body, { status: res.status, headers });
 });

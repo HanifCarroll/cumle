@@ -3,34 +3,44 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#1f2421">
+<meta name="theme-color" content="#161a17">
 <title>Cümle</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/icon.svg">
 <link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
 </head>
 <body>
-<header>
+<header class="top">
   <h1>Cümle</h1>
-  <span id="stats"></span>
-  <button id="filters-toggle" aria-expanded="false" aria-controls="filters">Filters</button>
+  <p id="summary" class="summary" aria-live="polite"></p>
+  <p id="sync" class="sync" role="status"></p>
+  <button id="filters-toggle" class="ghost" aria-expanded="false" aria-controls="filters">Filters</button>
 </header>
-<form id="filters" hidden>
-  <fieldset><legend>Level</legend><div id="levels" class="chips"></div></fieldset>
-  <fieldset><legend>Type</legend><div id="types" class="chips"></div></fieldset>
-  <label>Episode <select id="ep"><option value="">All episodes</option></select></label>
-  <label>Length <select id="len">
-    <option value="">Any length</option><option value="short">Short (1–4 words)</option>
-    <option value="medium">Medium (5–9 words)</option><option value="long">Long (10+ words)</option>
-  </select></label>
-  <button type="submit">Apply</button>
-</form>
-<main>
-  <article id="card" aria-live="polite">
-    <p class="loading">Loading…</p>
-  </article>
-</main>
-<script src="/app.js"></script>
+<div class="layout">
+  <div id="backdrop" class="backdrop"></div>
+  <aside id="filters" class="filters" aria-label="Filters">
+    <div class="filters-head">
+      <h2>Filters</h2>
+      <button id="filters-reset" class="link" type="button">Reset</button>
+      <button id="filters-done" class="ghost" type="button">Done</button>
+    </div>
+    <fieldset><legend>Level</legend><div id="levels" class="pills cols-3"></div></fieldset>
+    <fieldset><legend>Type</legend><div id="types" class="pills cols-2"></div></fieldset>
+    <fieldset><legend>Length in words</legend><div id="lens" class="pills cols-2"></div></fieldset>
+    <label class="field" for="ep">Episode</label>
+    <div class="stepper">
+      <button id="ep-prev" class="ghost" type="button" aria-label="Previous episode">‹</button>
+      <select id="ep"><option value="">All episodes</option></select>
+      <button id="ep-next" class="ghost" type="button" aria-label="Next episode">›</button>
+    </div>
+    <p id="match" class="match"></p>
+  </aside>
+  <main>
+    <article id="card" class="card"><p class="note">Loading…</p></article>
+    <p class="keys" aria-hidden="true"><span><kbd>Space</kbd> reveal</span><span><kbd>1</kbd> again</span><span><kbd>2</kbd> know it</span><span><kbd>←</kbd><kbd>→</kbd> words</span></p>
+  </main>
+</div>
 </body>
 </html>
