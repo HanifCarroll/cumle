@@ -3,6 +3,7 @@ import { Miniflare } from 'miniflare';
 import { readdirSync, readFileSync } from 'node:fs';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import app from '../src/index';
+import { updateBreakdown, upsertSentences } from '../pipeline/sql';
 
 // Synthetic sentences only.
 let mf: Miniflare, db: D1Database;
@@ -119,10 +120,9 @@ describe('card lookup tables', () => {
     counts: (await db.prepare('SELECT ep, level, type, len, n FROM card_counts WHERE n <> 0 ORDER BY ep, level, type, len').all()).results,
   });
   const inStep = async () => expect(await actual()).toEqual(await expected());
-  // The importer's statement (pipeline/sql.ts upsertSentences): it must never wipe breakdown.
-  const upsert = (id: number, level: string, type: string, words: number, eps: number[]) => db.prepare(`INSERT INTO sentences (id, tr, literal, colloquial, level, type, words, n_occ, eps, occ) VALUES (?,?,?,?,?,?,?,?,?,?)
-    ON CONFLICT(id) DO UPDATE SET tr=excluded.tr, literal=excluded.literal, colloquial=excluded.colloquial, level=excluded.level, type=excluded.type, words=excluded.words, n_occ=excluded.n_occ, eps=excluded.eps, occ=excluded.occ`)
-    .bind(id, `cümle ${id}`, `sentence ${id}`, `Sentence ${id}.`, level, type, words, eps.length, JSON.stringify(eps), JSON.stringify(eps.map(e => [e, 1000, 2000]))).run();
+  // The importer's own statement, so the triggers are tested against the SQL that really runs on D1.
+  const upsert = (id: number, level: string, type: string, words: number, eps: number[]) =>
+    db.prepare(upsertSentences([[id, `cümle ${id}`, `sentence ${id}`, `Sentence ${id}.`, level, type, words, eps.length, JSON.stringify(eps), JSON.stringify(eps.map(e => [e, 1000, 2000]))]])).run();
 
   it('match the seeded sentences', async () => {
     await inStep();
@@ -131,7 +131,7 @@ describe('card lookup tables', () => {
   it('follow the importer upsert on an existing row and a new row, and keep the breakdown', async () => {
     const breakdown = JSON.stringify([{ w: 'Su', base: 'su', meaning: 'water', parts: '' }]);
     const before = await actual();
-    const set = await db.prepare('UPDATE sentences SET breakdown = ? WHERE id = 1').bind(breakdown).run();
+    const set = await db.prepare(updateBreakdown({ id: 1, words: breakdown })).run(); // the breakdown uploader's statement
     expect(set.meta.rows_written).toBe(1);
     expect(await actual()).toEqual(before);
 
