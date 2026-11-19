@@ -29,6 +29,11 @@ export function buildBreakdownPrompt(items: BdItem[]): string {
   return PROMPT + JSON.stringify(items.map(({ n, tr, literal, colloquial }) => ({ n, tr, literal, colloquial })));
 }
 
+// Other characters are ignored except between two digits: a stutter (`bu-bu`) or a suffix after a quote (`sedasız"dır`,
+// `dedim?"i`) matches the model's `bubu` or `sedasızdır`, and an invisible soft hyphen or zero-width space inside a word is
+// ignored, but `6+2`, `49,7`, `2.5`, `1/2`, and `9:30` must be written as they are.
+const loose = (t: string) => t.replace(/[^\p{L}\p{N}]+/gu, (m, i: number) => /\p{N}/u.test(t[i - 1] ?? '') && /\p{N}/u.test(t[i + m.length] ?? '') ? m : '');
+
 // The model's entries for one sentence, or null unless each w is one token and together they are the sentence's tokens in order,
 // and every entry has a non-empty w, base, and meaning. w is stored as written in tr. No length caps (Hanif).
 export function checkWords(tr: string, words: unknown): Word[] | null {
@@ -40,7 +45,7 @@ export function checkWords(tr: string, words: unknown): Word[] | null {
     if (!x || typeof x !== 'object') return null;
     const raw = String(x.w ?? '').trim(), base = String(x.base ?? '').trim(), meaning = String(x.meaning ?? '').trim();
     const t = tokens(raw);
-    if (t.length !== 1 || t[0] !== want[i] || !base || !meaning) return null;
+    if (t.length !== 1 || loose(t[0]) !== loose(want[i]) || !base || !meaning) return null;
     out.push({ w: asWritten[i], base, meaning, parts: String(x.parts ?? '').trim() });
   }
   return out;
