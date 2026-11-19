@@ -46,6 +46,11 @@ describe('checkWords', () => {
     expect(checkWords('Ya "Ne dedim?"i var.', [card('ya'), card('ne'), card('dedimi'), card('var')])?.[2].w).toBe('dedim?"i');
     expect(checkWords('Tek başımaydım.', [card('tek'), card('başıma\u00adydım')])?.[1].w).toBe('başımaydım');
     expect(checkWords('Abi sakıza.', [card('abi'), card('sakız\u200b\u200ba')])?.[1].w).toBe('sakıza');
+    expect(checkWords("Paranın 49,7'sini aldı.", [card('paranın'), card("49,7'sini"), card('aldı')])?.[1].w).toBe("49,7'sini");
+    expect(checkWords("Paranın 49,7'sini aldı.", [card('paranın'), card("497'sini"), card('aldı')])).toBeNull();
+    expect(checkWords('6+2 eder.', [card('62'), card('eder')])).toBeNull();
+    expect(checkWords('6+2 eder.', [card('6+2'), card('eder')])?.[0].w).toBe('6+2');
+    for (const n of ['2.5', '1/2', '9:30']) expect(checkWords(`${n} oldu.`, [card(n.replace(/\D/g, '')), card('oldu')])).toBeNull();
     expect(checkWords('bu-bu gel.', [card('bu'), card('bu'), card('gel')])).toBeNull();
   });
   it('rejects an empty base or meaning but allows empty parts, with no length caps', () => {

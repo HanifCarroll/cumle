@@ -95,7 +95,18 @@ describe('extract.ts', () => {
       const typo = await sentenceId(sentenceKey('Leylanerede?'));
       mkdirSync(join(dir, 'data'));
       writeFileSync(join(dir, 'data/tr-fixes.json'), JSON.stringify({ [typo]: 'Leyla nerede?' }));
-      const p = Bun.spawnSync(['bun', join(import.meta.dir, '../pipeline/extract.ts'), join(dir, 'src'), '--out', 'out'], { cwd: dir, stderr: 'pipe' });
+      const run = (...a: string[]) => Bun.spawnSync(['bun', join(import.meta.dir, '../pipeline/extract.ts'), join(dir, 'src'), ...a], { cwd: dir, stderr: 'pipe' });
+      // A missing tr-fixes.json stops the run before either output is written or overwritten.
+      mkdirSync(join(dir, 'out'));
+      writeFileSync(join(dir, 'out/sentences.jsonl'), 'old');
+      writeFileSync(join(dir, 'out/en-cues.json'), 'old');
+      const missing = run('--out', 'out');
+      expect(missing.exitCode).toBe(1);
+      expect(missing.stderr.toString()).toContain('tr-fixes.json is missing');
+      expect(readFileSync(join(dir, 'out/sentences.jsonl'), 'utf8')).toBe('old');
+      expect(readFileSync(join(dir, 'out/en-cues.json'), 'utf8')).toBe('old');
+      // The fixes come from --data, not from the cwd.
+      const p = run('--out', 'out', '--data', 'data');
       expect(p.exitCode).toBe(0);
       const rows = readFileSync(join(dir, 'out/sentences.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
       const want = async (orig: string, tr: string) => ({ id: await sentenceId(sentenceKey(orig)), tr });
