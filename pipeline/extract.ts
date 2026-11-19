@@ -1,11 +1,14 @@
 // Builds data/sentences.jsonl from every Leyla ile Mecnun .tr.srt (and data/en-cues.json for LLM context).
-// Usage: bun pipeline/extract.ts [sourceDir]
+// The display text tr gets cleanTr, then a hand fix from data/tr-fixes.json ({"<id>": "fixed tr"}) for one-off subtitle typos
+// no rule should guess. Neither changes a sentence's key or id. Usage: bun pipeline/extract.ts [sourceDir] [--out dir]
 import { readdirSync, mkdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
-import { parseSrt, sentences, sentenceKey, sentenceId, wordCount } from './srt';
+import { cleanTr, parseSrt, sentences, sentenceKey, sentenceId, wordCount } from './srt';
 
-const root = process.argv[2] ?? join(homedir(), 'Documents/Video/Leyla ile Mecnun');
+const outIdx = process.argv.indexOf('--out'), outDir = outIdx > 0 ? process.argv[outIdx + 1] : 'data';
+const root = process.argv.slice(2).find((a, i, all) => !a.startsWith('--') && all[i - 1] !== '--out') ?? join(homedir(), 'Documents/Video/Leyla ile Mecnun');
+const fixes: Record<string, string> = existsSync('data/tr-fixes.json') ? JSON.parse(readFileSync('data/tr-fixes.json', 'utf8')) : {};
 type Row = { id: number; key: string; tr: string; words: number; occ: [number, number, number][]; forms: Record<string, number> };
 const rows = new Map<string, Row>();
 const en: Record<number, [number, number, string][]> = {};
@@ -32,13 +35,15 @@ for (const season of readdirSync(root).filter(d => d.startsWith('Season')).sort(
 }
 
 const ids = new Set<number>();
-mkdirSync('data', { recursive: true });
+mkdirSync(outDir, { recursive: true });
 const out = [...rows.values()].map(r => {
   if (ids.has(r.id)) throw new Error(`id collision: ${r.key}`);
   ids.add(r.id);
-  const tr = Object.entries(r.forms).sort((a, b) => b[1] - a[1])[0][0];
+  const tr = fixes[r.id] ?? cleanTr(Object.entries(r.forms).sort((a, b) => b[1] - a[1])[0][0]);
   return JSON.stringify({ id: r.id, tr, words: r.words, occ: r.occ });
 });
-writeFileSync('data/sentences.jsonl', out.join('\n') + '\n');
-writeFileSync('data/en-cues.json', JSON.stringify(en));
+const unused = Object.keys(fixes).filter(id => !ids.has(Number(id)));
+if (unused.length) throw new Error(`data/tr-fixes.json has ids that are not sentences: ${unused.join(', ')}`);
+writeFileSync(join(outDir, 'sentences.jsonl'), out.join('\n') + '\n');
+writeFileSync(join(outDir, 'en-cues.json'), JSON.stringify(en));
 console.log(JSON.stringify({ files, sentencesInSubtitles: raw, unique: rows.size, episodesWithEnglish: Object.keys(en).length }));

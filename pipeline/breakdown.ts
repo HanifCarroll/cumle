@@ -7,7 +7,7 @@
 // Exit codes: 0 finished or nothing to do; 75 stopped on a provider refusal (quota, credits, rate limit; the next run resumes);
 // 1 broken (failed probe, wrong provider, unexpected error).
 // Usage: bun pipeline/breakdown.ts [--data data] [--model openai/gpt-6.2-sol] [--thinking medium] [--fast] [--max-batches N]
-//          [--concurrency N] [--retry-exhausted]
+//          [--concurrency N] [--retry-exhausted] [--max-items N]
 import { Database } from 'bun:sqlite';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -18,7 +18,7 @@ import { buildBreakdownPrompt, planBreakdown, validateBreakdown, type BdBatch } 
 
 export type PiResult = { text: string; provider?: string; tokens?: any; error?: string };
 export type RunOpts = {
-  data: string; model: string; maxBatches?: number; concurrency?: number; retryExhausted?: boolean;
+  data: string; model: string; maxBatches?: number; maxItems?: number; concurrency?: number; retryExhausted?: boolean;
   runPi: (prompt: string) => Promise<PiResult>;
   meter?: () => Promise<number | null>;
   backoffMs?: number[];
@@ -54,7 +54,7 @@ async function generate(o: RunOpts, log: (s: string) => void): Promise<number> {
   for (const id of skipped) done.add(id);
   const results = new Map((db.query('SELECT id, level, literal, colloquial FROM results').all() as any[]).map(r => [r.id as number, r]));
   const all: Sentence[] = readFileSync(join(data, 'sentences.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
-  const batches = planBreakdown(all, results, done, { maxWords: MAX_WORDS, maxItems: MAX_ITEMS });
+  const batches = planBreakdown(all, results, done, { maxWords: MAX_WORDS, maxItems: o.maxItems ?? MAX_ITEMS });
   log(`${new Date().toISOString()} breakdown model=${model} concurrency=${concurrency} pending sentences ${batches.reduce((n, b) => n + b.items.length, 0)} in ${batches.length} batches, ${skipped.length} skipped after ${MAX_ATTEMPTS} failed attempts`);
 
   if (batches.length) {
@@ -179,7 +179,7 @@ if (import.meta.main) {
   try {
     process.exit(await runBreakdown({
       data: arg('--data') ?? 'data', model, runPi: piRunner(model, thinking, fast), meter,
-      maxBatches: Number(arg('--max-batches') ?? Infinity), concurrency: Number(arg('--concurrency') ?? 6),
+      maxBatches: Number(arg('--max-batches') ?? Infinity), maxItems: Number(arg('--max-items') ?? MAX_ITEMS), concurrency: Number(arg('--concurrency') ?? 6),
       retryExhausted: process.argv.includes('--retry-exhausted'),
     }));
   } catch (e) { console.log(`STOPPED: unexpected error: ${String(e).slice(0, 300)}`); process.exit(1); }

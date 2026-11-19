@@ -83,6 +83,22 @@ describe('bounded retries', () => {
   });
 });
 
+describe('--max-items', () => {
+  it('caps sentences per batch, so one bad sentence sinks only its own small batch', async () => {
+    const f = fake([], ok([3])); // every batch answers sentence 3 wrongly
+    const { code } = await run(f.runPi, { maxItems: 1 });
+    expect(code).toBe(0);
+    expect(f.calls.length).toBe(1 + 4); // probe + one batch per sentence
+    expect(q('SELECT id FROM breakdowns ORDER BY id').map(r => r.id)).toEqual([1, 2, 4]);
+    expect(q('SELECT sent FROM breakdown_runs').map(r => r.sent)).toEqual([1, 1, 1, 1]);
+  });
+  it('defaults to 120 sentences a batch', async () => {
+    const f = fake([], ok());
+    await run(f.runPi);
+    expect(f.calls.length).toBe(2);
+  });
+});
+
 describe('exit codes and transient errors', () => {
   it('fails before dispatching when the probe errors or reaches the wrong provider', async () => {
     const calls: string[] = [];

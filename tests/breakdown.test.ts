@@ -39,6 +39,12 @@ describe('checkWords', () => {
     expect(checkWords(tr, [card('mi'), card('değil'), card('evet')])).toBeNull();
     expect(checkWords(tr, [card('değil'), card('mi'), card('...'), card('evet')])).toBeNull();
   });
+  it('ignores hyphens and double quotes inside a word, and keeps w as written', () => {
+    expect(checkWords('Ya dede, bu-bu zehirli.', [card('ya'), card('dede'), card('bubu'), card('zehirli')])?.[2].w).toBe('bu-bu');
+    expect(checkWords('O lafın aslı "sessiz sedasız"dır.', [card('o'), card('lafın'), card('aslı'), card('sessiz'), card('sedasızdır')])?.[4].w).toBe('sedasız"dır');
+    expect(checkWords('Ca-Can gel.', [card('Ca-Can'), card('gel')])?.[0].w).toBe('Ca-Can');
+    expect(checkWords('bu-bu gel.', [card('bu'), card('bu'), card('gel')])).toBeNull();
+  });
   it('rejects an empty base or meaning but allows empty parts, with no length caps', () => {
     expect(checkWords('Evet.', [{ w: 'Evet', base: '', meaning: 'yes', parts: '' }])).toBeNull();
     expect(checkWords('Evet.', [{ w: 'Evet', base: 'evet', meaning: ' ', parts: '' }])).toBeNull();

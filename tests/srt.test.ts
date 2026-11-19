@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { parseSrt, sentences, sentenceKey, sentenceId, wordCount } from '../pipeline/srt';
+import { cleanTr, parseSrt, sentences, sentenceKey, sentenceId, wordCount } from '../pipeline/srt';
 
 // Synthetic subtitles only; never commit real episode text.
 const srt = (...cues: [string, string, string][]) =>
@@ -56,4 +56,28 @@ describe('dedupe key and id', () => {
     expect(id).not.toBe(await sentenceId('hayır'));
   });
   it('counts words', () => expect(wordCount("Ali'nin evi - büyük.")).toBe(3));
+});
+
+describe('display cleanup (cleanTr)', () => {
+  const cases: [string, string][] = [
+    ['Hadi come, come.Yeter artık.', 'Hadi come, come. Yeter artık.'],
+    ['Bugün holiday.Tamam, yetti.', 'Bugün holiday. Tamam, yetti.'],
+    ['Abi çok...Oo, oo, ooo.', 'Abi çok... Oo, oo, ooo.'],
+    ['Ha üşü…Üşümez zaten.', 'Ha üşü… Üşümez zaten.'],
+    ['Ya,ayıp!', 'Ya, ayıp!'],
+    ['Ne?!Gel.', 'Ne?! Gel.'],
+    ['E.K.', 'E. K.'],
+    ['Yavuz] Abi çekilsene.', 'Abi çekilsene.'],
+    ['Mecnun] Nasıl ya, sen de mi?', 'Nasıl ya, sen de mi?'],
+    ['Kahkaha efekti] Allah kahretmesin ya.', 'Allah kahretmesin ya.'],
+    ['(Mecnun) Yavaş.', 'Yavaş.'],
+  ];
+  for (const [from, to] of cases) it(from, () => expect(cleanTr(from)).toBe(to));
+  it('leaves numbers, stutters, apostrophes, leading dots, and clean lines alone', () => {
+    for (const t of ["Paranın 49,7'sini aldı.", '6+2 eder.', 'Saat 2.5 oldu.', 'Ne-ne-ne?', "Leyla'nın evi.", '...ve sonra gitti.', 'Bitti mi lan]?', 'Bugün hava çok güzel.'])
+      expect(cleanTr(t)).toBe(t);
+  });
+  it('a space after punctuation never changes the key, so the id stays the same', async () => {
+    for (const [from, to] of cases.slice(0, 7)) expect(await sentenceId(sentenceKey(to))).toBe(await sentenceId(sentenceKey(from)));
+  });
 });
