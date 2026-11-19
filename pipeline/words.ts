@@ -29,8 +29,9 @@ export function buildBreakdownPrompt(items: BdItem[]): string {
   return PROMPT + JSON.stringify(items.map(({ n, tr, literal, colloquial }) => ({ n, tr, literal, colloquial })));
 }
 
-// A stutter (`bu-bu`) or a suffix after a quote (`sedasız"dır`) matches the model's `bubu` or `sedasızdır`.
-const loose = (t: string) => t.replace(/[-‐‑–"“”«»]/g, '');
+// Only letters and digits are compared: a stutter (`bu-bu`) or a suffix after a quote (`sedasız"dır`, `dedim?"i`) matches the
+// model's `bubu` or `sedasızdır`, and an invisible soft hyphen or zero-width space the model puts inside a word is ignored.
+const loose = (t: string) => t.replace(/[^\p{L}\p{N}]/gu, '');
 
 // The model's entries for one sentence, or null unless each w is one token and together they are the sentence's tokens in order,
 // and every entry has a non-empty w, base, and meaning. w is stored as written in tr. No length caps (Hanif).

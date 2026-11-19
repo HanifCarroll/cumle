@@ -43,6 +43,9 @@ describe('checkWords', () => {
     expect(checkWords('Ya dede, bu-bu zehirli.', [card('ya'), card('dede'), card('bubu'), card('zehirli')])?.[2].w).toBe('bu-bu');
     expect(checkWords('O lafın aslı "sessiz sedasız"dır.', [card('o'), card('lafın'), card('aslı'), card('sessiz'), card('sedasızdır')])?.[4].w).toBe('sedasız"dır');
     expect(checkWords('Ca-Can gel.', [card('Ca-Can'), card('gel')])?.[0].w).toBe('Ca-Can');
+    expect(checkWords('Ya "Ne dedim?"i var.', [card('ya'), card('ne'), card('dedimi'), card('var')])?.[2].w).toBe('dedim?"i');
+    expect(checkWords('Tek başımaydım.', [card('tek'), card('başıma\u00adydım')])?.[1].w).toBe('başımaydım');
+    expect(checkWords('Abi sakıza.', [card('abi'), card('sakız\u200b\u200ba')])?.[1].w).toBe('sakıza');
     expect(checkWords('bu-bu gel.', [card('bu'), card('bu'), card('gel')])).toBeNull();
   });
   it('rejects an empty base or meaning but allows empty parts, with no length caps', () => {

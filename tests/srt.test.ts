@@ -71,6 +71,7 @@ describe('display cleanup (cleanTr)', () => {
     ['Mecnun] Nasıl ya, sen de mi?', 'Nasıl ya, sen de mi?'],
     ['Kahkaha efekti] Allah kahretmesin ya.', 'Allah kahretmesin ya.'],
     ['(Mecnun) Yavaş.', 'Yavaş.'],
+    ['\u0093Messi\u0092yi gördüm.', '“Messi’yi gördüm.'],
   ];
   for (const [from, to] of cases) it(from, () => expect(cleanTr(from)).toBe(to));
   it('leaves numbers, stutters, apostrophes, leading dots, and clean lines alone', () => {
@@ -79,5 +80,29 @@ describe('display cleanup (cleanTr)', () => {
   });
   it('a space after punctuation never changes the key, so the id stays the same', async () => {
     for (const [from, to] of cases.slice(0, 7)) expect(await sentenceId(sentenceKey(to))).toBe(await sentenceId(sentenceKey(from)));
+  });
+});
+
+describe('extract.ts', () => {
+  it('cleans tr and applies data/tr-fixes.json, while ids stay the hash of the original key', async () => {
+    const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const dir = mkdtempSync(join((await import('node:os')).tmpdir(), 'cumle-extract-'));
+    try {
+      mkdirSync(join(dir, 'src/Season 1'), { recursive: true });
+      writeFileSync(join(dir, 'src/Season 1/001 - test.tr.srt'),
+        srt(['00:01', '00:02', 'Yavuz] Abi gel.'], ['00:10', '00:11', '\u0093Messi\u0092yi gördüm.'], ['00:20', '00:21', 'Gel.Git.'], ['00:30', '00:31', 'Leylanerede?']));
+      const typo = await sentenceId(sentenceKey('Leylanerede?'));
+      mkdirSync(join(dir, 'data'));
+      writeFileSync(join(dir, 'data/tr-fixes.json'), JSON.stringify({ [typo]: 'Leyla nerede?' }));
+      const p = Bun.spawnSync(['bun', join(import.meta.dir, '../pipeline/extract.ts'), join(dir, 'src'), '--out', 'out'], { cwd: dir, stderr: 'pipe' });
+      expect(p.exitCode).toBe(0);
+      const rows = readFileSync(join(dir, 'out/sentences.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+      const want = async (orig: string, tr: string) => ({ id: await sentenceId(sentenceKey(orig)), tr });
+      expect(rows.map(r => ({ id: r.id, tr: r.tr }))).toEqual([
+        await want('Yavuz] Abi gel.', 'Abi gel.'), await want('\u0093Messi\u0092yi gördüm.', '“Messi’yi gördüm.'),
+        await want('Gel.Git.', 'Gel. Git.'), await want('Leylanerede?', 'Leyla nerede?'),
+      ]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

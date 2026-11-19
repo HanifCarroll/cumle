@@ -126,9 +126,11 @@ export async function sentenceId(key: string): Promise<number> {
 
 // Display cleanup for a sentence's chosen tr (applied after its key and id are computed, so ids never move): a missing space
 // after sentence punctuation or a comma between a word and a letter (`come.Yeter`, `çok...Oo`; never `49,7` or a leading `...`),
-// and a speaker label left at the start (`Yavuz] `, `Kahkaha efekti] `, `(Mecnun) `).
+// a speaker label left at the start (`Yavuz] `, `Kahkaha efekti] `, `(Mecnun) `), and Windows-1252 quotes decoded as C1
+// control characters (`Messi\u0092yi` shows as `Messi’yi`).
+const CP1252: Record<string, string> = { '\u0091': '‘', '\u0092': '’', '\u0093': '“', '\u0094': '”' };
 export function cleanTr(tr: string): string {
-  return tr.replace(/^(?:\p{Lu}\p{L}*(?: \p{Ll}+)?\]|\(\p{Lu}\p{L}*\))\s+(?=\S)/u, '')
+  return tr.replace(/[\u0091-\u0094]/g, c => CP1252[c]).replace(/^(?:\p{Lu}\p{L}*(?: \p{Ll}+)?\]|\(\p{Lu}\p{L}*\))\s+(?=\S)/u, '')
     .replace(/(?<=[\p{L}\p{N}])([.!?…]+|,)(?=\p{L})/gu, '$1 ');
 }
 
