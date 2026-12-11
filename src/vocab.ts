@@ -41,7 +41,7 @@ export function scoreSmartCard(
   if (unknown.length === 1) {
     return {
       bucket: 0,
-      tiebreak: rankMap.get(unknown[0]) ?? UNKNOWN_RANK_FALLBACK,
+      tiebreak: (rankMap.get(unknown[0]) ?? UNKNOWN_RANK_FALLBACK) * 10 + (words === 1 ? 5 : 0),
       unknown,
     };
   }
@@ -52,7 +52,7 @@ export function scoreSmartCard(
   for (const l of unknown) rankSum += rankMap.get(l) ?? UNKNOWN_RANK_FALLBACK;
   return {
     bucket: unknown.length,
-    tiebreak: Math.round((rankSum / unknown.length) * 1000) + words,
+    tiebreak: Math.round((rankSum / unknown.length) * 1000) + words + (words === 1 ? 500 : 0),
     unknown,
   };
 }
