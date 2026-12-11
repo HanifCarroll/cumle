@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Forced audio alignment for Cumle Turkish episodes using Meta MMS_FA (torchaudio 2.8).
 
+Uses batched 30s FP16 spans on Apple Silicon MPS for acoustic emissions, then aligns each
+subtitle cue independently on CPU so noisy/singing neighbors never derail adjacent lines.
+
 Usage:
   uv run --python 3.12 --with torch==2.8.0 --with torchaudio==2.8.0 pipeline/align-audio.py --manifest <manifest.json>
   python3 pipeline/align-audio.py --self-test
@@ -17,10 +20,12 @@ from typing import Any
 
 SAMPLE_RATE = 16_000
 WINDOW_PAD_MS = 1_500
-WINDOW_MAX_GAP_MS = 2_000
-WINDOW_MAX_SPAN_MS = 25_000
-STAR_CUE_GAP_MS = 400
+SPAN_MAX_MS = 30_000
+SPAN_MAX_GAP_MS = 4_000
+SPAN_SAMPLES = (SPAN_MAX_MS * SAMPLE_RATE) // 1000
+BATCH_SIZE = 4
 MIN_ALIGNED_SCORE = 0.15
+SOLO_RECOVERY_MIN_SCORE = 0.25
 CUE_TOLERANCE_MS = 2_500
 MAX_ALIGNED_DUR_MS = 25_000
 MIN_CLIP_MS = 250
@@ -106,23 +111,25 @@ def group_into_cues(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return cues
 
 
-def build_windows(items: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
-    """Merge nearby cues into <=25s dialogue windows separated by <=2s silence."""
-    cues = group_into_cues(items)
-    if not cues:
+def build_spans(cues: list[dict[str, Any]], audio_ms: int) -> list[dict[str, Any]]:
+    """Pack nearby padded cues into <=30s audio spans for batched GPU inference."""
+    if not cues or audio_ms <= 0:
         return []
-    windows: list[list[dict[str, Any]]] = [[cues[0]]]
-    for cue in cues[1:]:
-        cur = windows[-1]
-        prev = cur[-1]
-        win_start = cur[0]["startMs"]
-        if (cue["startMs"] - prev["endMs"] <= WINDOW_MAX_GAP_MS) and (
-            cue["endMs"] - win_start <= WINDOW_MAX_SPAN_MS
-        ):
-            cur.append(cue)
-        else:
-            windows.append([cue])
-    return windows
+    spans: list[dict[str, Any]] = []
+    for cue in cues:
+        pad_start = max(0, int(cue["startMs"]) - WINDOW_PAD_MS)
+        pad_end = min(audio_ms, int(cue["endMs"]) + WINDOW_PAD_MS)
+        if spans:
+            cur = spans[-1]
+            cand_start = min(cur["startMs"], pad_start)
+            cand_end = max(cur["endMs"], pad_end)
+            if (cand_end - cand_start <= SPAN_MAX_MS) and (pad_start - cur["endMs"] <= SPAN_MAX_GAP_MS):
+                cur["startMs"] = cand_start
+                cur["endMs"] = cand_end
+                cur["cues"].append(cue)
+                continue
+        spans.append({"startMs": pad_start, "endMs": pad_end, "cues": [cue]})
+    return spans
 
 
 def proportional_slices(items: list[dict[str, Any]], cue_start: int, cue_end: int) -> list[tuple[int, int]]:
@@ -268,72 +275,111 @@ def ensure_audio_downloaded(audio_path: str, r2_key: str) -> None:
     )
 
 
-def align_window(
-    window_cues: list[dict[str, Any]],
+def _layer_norm_1d(raw: Any, torch_mod: Any) -> Any:
+    mean = raw.mean()
+    var = raw.var(unbiased=False)
+    return (raw - mean) / torch_mod.sqrt(var + 1e-5)
+
+
+def _finalize_emission(raw_out: Any, torch_mod: Any) -> Any:
+    em = torch_mod.nn.functional.log_softmax(raw_out.detach().float().cpu(), dim=-1)
+    star = torch_mod.zeros((em.shape[0], 1), dtype=torch_mod.float32)
+    return torch_mod.cat((em, star), dim=-1)
+
+
+def compute_span_emissions(
+    spans: list[dict[str, Any]],
     waveform: Any,
-    audio_ms: int,
-    model: Any,
-    tokenizer: Any,
-    aligner: Any,
+    wav2vec_model: Any,
     device: Any,
     torch_mod: Any,
+) -> list[Any]:
+    """Run batched FP16 wav2vec2 forward passes on spans and return CPU log-softmax + star tensors."""
+    infer_dtype = torch_mod.float16 if device.type == "mps" else torch_mod.float32
+    emissions: list[Any] = [None] * len(spans)
+    standard_indices: list[tuple[int, int, int]] = []
+    outlier_indices: list[tuple[int, int, int]] = []
+
+    max_sample = int(waveform.shape[0])
+    samples_per_ms = SAMPLE_RATE // 1000
+    for idx, sp in enumerate(spans):
+        s0 = max(0, int(sp["startMs"]) * samples_per_ms)
+        s1 = min(max_sample, int(sp["endMs"]) * samples_per_ms)
+        if s1 - s0 < 640:
+            continue
+        if s1 - s0 <= SPAN_SAMPLES:
+            standard_indices.append((idx, s0, s1))
+        else:
+            outlier_indices.append((idx, s0, s1))
+
+    use_lengths = True
+    for b0 in range(0, len(standard_indices), BATCH_SIZE):
+        batch_meta = standard_indices[b0 : b0 + BATCH_SIZE]
+        bs = len(batch_meta)
+        batch_buf = torch_mod.zeros((bs, SPAN_SAMPLES), dtype=torch_mod.float32)
+        lengths = torch_mod.zeros((bs,), dtype=torch_mod.int32)
+        raw_lens: list[int] = []
+        for k, (_, s0, s1) in enumerate(batch_meta):
+            raw = waveform[s0:s1]
+            n = int(raw.shape[0])
+            batch_buf[k, :n] = _layer_norm_1d(raw, torch_mod)
+            lengths[k] = n
+            raw_lens.append(n)
+
+        with torch_mod.inference_mode():
+            if use_lengths:
+                try:
+                    out, out_lens = wav2vec_model(batch_buf.to(device=device, dtype=infer_dtype), lengths.to(device))
+                except RuntimeError:
+                    use_lengths = False
+                    out, out_lens = wav2vec_model(batch_buf.to(device=device, dtype=infer_dtype), None)
+            else:
+                out, out_lens = wav2vec_model(batch_buf.to(device=device, dtype=infer_dtype), None)
+
+        total_frames = int(out.shape[1])
+        out_lens_list = out_lens.detach().cpu().tolist() if out_lens is not None else None
+        for k, (span_idx, _, _) in enumerate(batch_meta):
+            valid_frames = (
+                int(out_lens_list[k])
+                if out_lens_list is not None
+                else max(1, round(total_frames * (raw_lens[k] / float(SPAN_SAMPLES))))
+            )
+            valid_frames = max(1, min(total_frames, valid_frames))
+            emissions[span_idx] = _finalize_emission(out[k, :valid_frames], torch_mod)
+
+    for span_idx, s0, s1 in outlier_indices:
+        normed = _layer_norm_1d(waveform[s0:s1], torch_mod).unsqueeze(0)
+        with torch_mod.inference_mode():
+            out, _ = wav2vec_model(normed.to(device=device, dtype=infer_dtype), None)
+        emissions[span_idx] = _finalize_emission(out[0], torch_mod)
+
+    return emissions
+
+
+def _align_tokens_slice(
+    em_slice: Any,
+    slice_start_ms: float,
+    frame_ms: float,
+    words: list[str],
+    word_ranges: dict[int, tuple[int, int]],
+    tokenizer: Any,
+    aligner: Any,
 ) -> dict[int, dict[str, Any]]:
-    """Run MMS_FA alignment for one merged window of cues and return raw timing dicts keyed by idx."""
-    first_start = int(window_cues[0]["startMs"])
-    last_end = int(window_cues[-1]["endMs"])
-    win_start_ms = max(0, first_start - WINDOW_PAD_MS)
-    win_end_ms = min(audio_ms, last_end + WINDOW_PAD_MS)
-    if win_end_ms - win_start_ms < 40:
-        return {}
-
-    words: list[str] = ["*"]
-    item_word_ranges: dict[int, tuple[int, int]] = {}
-    for c_i, cue in enumerate(window_cues):
-        if c_i > 0 and (cue["startMs"] - window_cues[c_i - 1]["endMs"] >= STAR_CUE_GAP_MS):
-            if words[-1] != "*":
-                words.append("*")
-        for item in cue["items"]:
-            norm_words = normalize_tr_to_mms_words(item["tr"])
-            if not norm_words:
-                if words[-1] != "*":
-                    words.append("*")
-                continue
-            w0 = len(words)
-            words.extend(norm_words)
-            item_word_ranges[int(item["idx"])] = (w0, len(words))
-    if words[-1] != "*":
-        words.append("*")
-
-    if not item_word_ranges:
-        return {}
-
-    s0 = int(win_start_ms * (SAMPLE_RATE // 1000))
-    s1 = min(int(waveform.shape[0]), int(win_end_ms * (SAMPLE_RATE // 1000)))
-    if s1 - s0 < 640:
-        return {}
-
-    chunk = waveform[s0:s1].unsqueeze(0)
-    with torch_mod.inference_mode():
-        emission, _ = model(chunk.to(device))
-    em_cpu = emission[0].detach().cpu()
-
     tokens = tokenizer(words)
-    if sum(len(t) for t in tokens) >= int(em_cpu.shape[0]):
+    if sum(len(t) for t in tokens) >= int(em_slice.shape[0]):
         return {}
-
     try:
-        word_spans = aligner(em_cpu, tokens)
+        word_spans = aligner(em_slice, tokens)
     except RuntimeError:
         return {}
 
-    frame_ms = (float(chunk.shape[1]) / SAMPLE_RATE * 1000.0) / float(em_cpu.shape[0])
     out: dict[int, dict[str, Any]] = {}
-    for idx, (w0, w1) in item_word_ranges.items():
+    for idx, (w0, w1) in word_ranges.items():
         spans = [s for w in word_spans[w0:w1] for s in w]
         if not spans:
             continue
-        raw_start = win_start_ms + round(spans[0].start * frame_ms)
-        raw_end = win_start_ms + round(spans[-1].end * frame_ms)
+        raw_start = round(slice_start_ms + spans[0].start * frame_ms)
+        raw_end = round(slice_start_ms + spans[-1].end * frame_ms)
         total_frames = sum(max(1, s.end - s.start) for s in spans)
         score = sum(s.score * max(1, s.end - s.start) for s in spans) / float(total_frames)
         if raw_end > raw_start and (raw_end - raw_start) < MIN_CLIP_MS:
@@ -348,6 +394,74 @@ def align_window(
     return out
 
 
+def align_cue_from_emission(
+    cue: dict[str, Any],
+    span_start_ms: int,
+    span_end_ms: int,
+    span_em: Any,
+    tokenizer: Any,
+    aligner: Any,
+) -> dict[int, dict[str, Any]]:
+    """Slice a single cue (+-1500ms pad) out of a span emission and align it on CPU."""
+    if span_em is None or int(span_em.shape[0]) == 0 or span_end_ms <= span_start_ms:
+        return {}
+    frame_ms = float(span_end_ms - span_start_ms) / float(span_em.shape[0])
+    pad_start = max(span_start_ms, int(cue["startMs"]) - WINDOW_PAD_MS)
+    pad_end = min(span_end_ms, int(cue["endMs"]) + WINDOW_PAD_MS)
+    f0 = max(0, int((pad_start - span_start_ms) / frame_ms))
+    f1 = min(int(span_em.shape[0]), int((pad_end - span_start_ms) / frame_ms) + 1)
+    if f1 <= f0:
+        return {}
+
+    em_slice = span_em[f0:f1]
+    slice_start_ms = float(span_start_ms) + f0 * frame_ms
+
+    words: list[str] = ["*"]
+    word_ranges: dict[int, tuple[int, int]] = {}
+    norm_by_idx: dict[int, list[str]] = {}
+    for item in cue["items"]:
+        idx = int(item["idx"])
+        norm_words = normalize_tr_to_mms_words(item["tr"])
+        if not norm_words:
+            if words[-1] != "*":
+                words.append("*")
+            continue
+        norm_by_idx[idx] = norm_words
+        w0 = len(words)
+        words.extend(norm_words)
+        word_ranges[idx] = (w0, len(words))
+    if words[-1] != "*":
+        words.append("*")
+
+    if not word_ranges:
+        return {}
+
+    raw_out = _align_tokens_slice(em_slice, slice_start_ms, frame_ms, words, word_ranges, tokenizer, aligner)
+
+    # Multi-sentence cue recovery: if some lines passed (>=0.15) and another failed (<0.15),
+    # retry the failed line solo on em_slice and keep it only if clearly confident (>=0.25).
+    if len(cue["items"]) > 1:
+        passed_any = any(r["score"] >= MIN_ALIGNED_SCORE for r in raw_out.values())
+        failed_idxs = [idx for idx in word_ranges if (idx not in raw_out) or (raw_out[idx]["score"] < MIN_ALIGNED_SCORE)]
+        if passed_any and failed_idxs:
+            for idx in failed_idxs:
+                solo_words = ["*", *norm_by_idx[idx], "*"]
+                solo_res = _align_tokens_slice(
+                    em_slice,
+                    slice_start_ms,
+                    frame_ms,
+                    solo_words,
+                    {idx: (1, 1 + len(norm_by_idx[idx]))},
+                    tokenizer,
+                    aligner,
+                )
+                hit = solo_res.get(idx)
+                if hit and hit["score"] >= SOLO_RECOVERY_MIN_SCORE:
+                    raw_out[idx] = hit
+
+    return raw_out
+
+
 def align_episodes(manifest_path: str) -> None:
     """Load MMS_FA once and align every episode listed in the manifest."""
     import torch
@@ -360,11 +474,13 @@ def align_episodes(manifest_path: str) -> None:
 
     device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
     bundle = torchaudio.pipelines.MMS_FA
-    model = bundle.get_model(with_star=True).to(device)
-    model.eval()
+    wrapper = bundle.get_model(with_star=False)
+    wav2vec_model = wrapper.model.to(device).eval()
+    if device.type == "mps":
+        wav2vec_model = wav2vec_model.half()
     tokenizer = bundle.get_tokenizer()
     aligner = bundle.get_aligner()
-    print(f"[align-audio] loaded MMS_FA on {device}; processing {len(episodes)} episode(s)", flush=True)
+    print(f"[align-audio] loaded MMS_FA wav2vec2 ({'fp16' if device.type == 'mps' else 'fp32'}) on {device}; processing {len(episodes)} episode(s)", flush=True)
 
     for entry in episodes:
         t0 = time.monotonic()
@@ -382,16 +498,19 @@ def align_episodes(manifest_path: str) -> None:
 
         in_data = json.loads(open(input_path, encoding="utf-8").read())
         items: list[dict[str, Any]] = in_data["items"]
-        windows = build_windows(items)
+        cues = group_into_cues(items)
+        spans = build_spans(cues, audio_ms)
+        emissions = compute_span_emissions(spans, waveform, wav2vec_model, device, torch)
 
         raw_by_idx: dict[int, dict[str, Any]] = {}
-        all_cues: list[dict[str, Any]] = []
-        for win in windows:
-            all_cues.extend(win)
-            raw_by_idx.update(align_window(win, waveform, audio_ms, model, tokenizer, aligner, device, torch))
+        for sp, sp_em in zip(spans, emissions):
+            for cue in sp["cues"]:
+                raw_by_idx.update(
+                    align_cue_from_emission(cue, int(sp["startMs"]), int(sp["endMs"]), sp_em, tokenizer, aligner)
+                )
 
         final_items: list[dict[str, Any]] = []
-        for cue in all_cues:
+        for cue in cues:
             final_items.extend(validate_and_finalize_cue(cue["items"], raw_by_idx))
         final_items.sort(key=lambda r: r["idx"])
 
@@ -432,7 +551,7 @@ def align_episodes(manifest_path: str) -> None:
 
 
 def run_self_test() -> None:
-    """Quick unit tests for Turkish normalization, window grouping, and monotonicity fallback."""
+    """Quick unit tests for Turkish normalization, span packing, and monotonicity fallback."""
     assert normalize_tr_to_mms_words("Ben olurum.") == ["ben", "olurum"]
     assert normalize_tr_to_mms_words("İki aya 150 kilo oluruz.") == [
         "iki", "aya", "yuz", "elli", "kilo", "oluruz",
@@ -448,12 +567,14 @@ def run_self_test() -> None:
         {"idx": 0, "id": 10, "tr": "Birinci.", "cueStartMs": 1000, "cueEndMs": 3000},
         {"idx": 1, "id": 11, "tr": "İkinci.", "cueStartMs": 1000, "cueEndMs": 3000},
         {"idx": 2, "id": 12, "tr": "Üçüncü.", "cueStartMs": 4000, "cueEndMs": 6000},
-        {"idx": 3, "id": 13, "tr": "Dördüncü.", "cueStartMs": 15000, "cueEndMs": 17000},
+        {"idx": 3, "id": 13, "tr": "Dördüncü.", "cueStartMs": 20000, "cueEndMs": 22000},
     ]
-    wins = build_windows(items)
-    assert len(wins) == 2
-    assert len(wins[0]) == 2 and len(wins[0][0]["items"]) == 2
-    assert len(wins[1]) == 1
+    cues = group_into_cues(items)
+    assert len(cues) == 3 and len(cues[0]["items"]) == 2
+    spans = build_spans(cues, audio_ms=60_000)
+    assert len(spans) == 2
+    assert spans[0]["startMs"] == 0 and spans[0]["endMs"] == 7500 and len(spans[0]["cues"]) == 2
+    assert spans[1]["startMs"] == 18500 and spans[1]["endMs"] == 23500 and len(spans[1]["cues"]) == 1
 
     # Test monotonicity fallback on a multi-sentence cue
     cue_items = [
