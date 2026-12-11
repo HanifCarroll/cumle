@@ -195,8 +195,9 @@ api.get('/cards', async c => {
         const poolSql = `SELECT ${COLS}, sv.lemmas AS sv_lemmas, NULL AS due, NULL AS interval, NULL AS reps, NULL AS last
           FROM sentence_tags st JOIN sentences s ON s.id = st.id LEFT JOIN sentence_vocab sv ON sv.id = st.id
           WHERE ${tagCond}${epCond} AND NOT EXISTS (SELECT 1 FROM reviews r WHERE r.id = st.id)
+          ORDER BY COALESCE(sv.lemma_count, 999) ASC, COALESCE(sv.freq_score, 999999) ASC, st.id ASC
           LIMIT ?`;
-        const poolRows = (await db.prepare(poolSql).bind(...tagBinds, ...epBinds, 220).all<Row>()).results.filter(r => !excludeSet.has(r.id));
+        const poolRows = (await db.prepare(poolSql).bind(...tagBinds, ...epBinds, 240).all<Row>()).results.filter(r => !excludeSet.has(r.id));
         const candidates: SmartCandidate<Row>[] = poolRows.map(r => ({
           id: r.id,
           words: r.words,

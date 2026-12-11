@@ -343,6 +343,16 @@ describe('media R2 range streaming and Access enforcement', () => {
     expect(partial.headers.get('Content-Length')).toBe('100');
     expect(new Uint8Array(await partial.arrayBuffer())).toEqual(audioBytes.slice(100, 200));
 
+        const open = await call('/media/audio/3', { headers: { Range: 'bytes=0-' } });
+    expect(open.status).toBe(206);
+    expect(open.headers.get('Content-Range')).toBe('bytes 0-2047/2048');
+    expect(new Uint8Array(await open.arrayBuffer())).toEqual(audioBytes);
+
+    const openTail = await call('/media/audio/3', { headers: { Range: 'bytes=1500-' } });
+    expect(openTail.status).toBe(206);
+    expect(openTail.headers.get('Content-Range')).toBe('bytes 1500-2047/2048');
+    expect(new Uint8Array(await openTail.arrayBuffer())).toEqual(audioBytes.slice(1500));
+
     expect((await call('/media/audio/3', { headers: { Range: 'bytes=5000-6000' } })).status).toBe(416);
     expect((await call('/media/audio/99')).status).toBe(404);
     expect((await call('/media/audio/999')).status).toBe(400);
