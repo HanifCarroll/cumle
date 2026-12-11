@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Forced audio alignment for Cumle Turkish episodes using Meta MMS_FA (torchaudio 2.8).
 
-Uses batched 30s FP16 spans on Apple Silicon MPS for acoustic emissions, then aligns each
+Uses batched 15s FP16 spans on Apple Silicon MPS for acoustic emissions, then aligns each
 subtitle cue independently on CPU so noisy/singing neighbors never derail adjacent lines.
 
 Usage:
@@ -20,10 +20,10 @@ from typing import Any
 
 SAMPLE_RATE = 16_000
 WINDOW_PAD_MS = 1_500
-SPAN_MAX_MS = 30_000
-SPAN_MAX_GAP_MS = 4_000
+SPAN_MAX_MS = 15_000
+SPAN_MAX_GAP_MS = 2_000
 SPAN_SAMPLES = (SPAN_MAX_MS * SAMPLE_RATE) // 1000
-BATCH_SIZE = 4
+BATCH_SIZE = 8
 MIN_ALIGNED_SCORE = 0.15
 SOLO_RECOVERY_MIN_SCORE = 0.25
 CUE_TOLERANCE_MS = 2_500
@@ -112,7 +112,7 @@ def group_into_cues(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def build_spans(cues: list[dict[str, Any]], audio_ms: int) -> list[dict[str, Any]]:
-    """Pack nearby padded cues into <=30s audio spans for batched GPU inference."""
+    """Pack nearby padded cues into <=15s audio spans for batched GPU inference."""
     if not cues or audio_ms <= 0:
         return []
     spans: list[dict[str, Any]] = []
