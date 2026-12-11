@@ -111,7 +111,13 @@ export function exportTags(opts: { data: string; apply: boolean; d1?: D1Exec; lo
   if (del.exitCode !== 0) { log(`clear failed: ${del.out.slice(-300)}`); return 1; }
   for (let i = 0; i < files.length; i++) {
     const f = files[i];
-    const r = d1(['--yes', '--file', f]);
+    if (i > 0) Bun.sleepSync(2500);
+    let r = d1(['--yes', '--file', f]);
+    for (let attempt = 1; attempt <= 3 && r.exitCode !== 0 && /long-running import/i.test(r.out); attempt++) {
+      log(`chunk ${i + 1}/${files.length} waiting 5s for D1 import slot (retry ${attempt}/3)`);
+      Bun.sleepSync(5000);
+      r = d1(['--yes', '--file', f]);
+    }
     if (r.exitCode !== 0) { log(`chunk ${i + 1}/${files.length} (${f}) failed: ${r.out.slice(-400)}`); return 1; }
     log(`applied chunk ${i + 1}/${files.length}`);
   }

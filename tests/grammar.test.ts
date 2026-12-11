@@ -27,6 +27,24 @@ describe('detectGrammarTags', () => {
     }
   });
 
+  it('handles apostrophes in breakdown glosses and dative for', () => {
+    expect(detectGrammarTags('Terlikle de şarkı isteği çalamıyorum ki ben ya.', [
+      { w: 'Terlikle', base: 'terlik', meaning: 'by slipper', parts: '-le with' },
+      { w: 'çalamıyorum', base: 'çalmak', meaning: "I can't play", parts: "-a- + negative -ma- means 'can't'; -yor happening now + -um I" },
+    ])).toContain('cant-eme');
+
+    expect(detectGrammarTags('Sen önce git, kendine iş bul!', [
+      { w: 'Sen', base: 'sen', meaning: 'you', parts: '' },
+      { w: 'kendine', base: 'kendi', meaning: 'for yourself', parts: '-n your own self + -e for' },
+      { w: 'bul', base: 'bulmak', meaning: 'find', parts: '' },
+    ])).toContain('to-e');
+
+    expect(detectGrammarTags('Hadi başlayalım.', [
+      { w: 'Hadi', base: 'hadi', meaning: 'come on', parts: '' },
+      { w: 'başlayalım', base: 'başlamak', meaning: "let's start", parts: "means let's start" },
+    ])).toContain('let-me-eyim');
+  });
+
   it('rejects common look-alikes', () => {
     // Possessive -i ("her friend") is not object-i
     expect(detectGrammarTags('Arkadaşı geldi.', [
