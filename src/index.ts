@@ -13,7 +13,8 @@ app.use('*', async (c, next) => {
   if (url.hostname !== HOST && !isLocal(url.hostname)) return c.notFound();
   if (!(await accessAllowed(c.req.raw, c.env))) return c.json({ error: 'access_required' }, 403);
   if (!['GET', 'HEAD'].includes(c.req.method) && c.req.header('Origin') && c.req.header('Origin') !== url.origin) return c.json({ error: 'invalid_origin' }, 403);
-  if (Number(c.req.header('Content-Length') ?? 0) > 10_000) return c.json({ error: 'body_too_large' }, 413);
+  const maxBody = url.pathname === '/api/chat' ? 64_000 : 10_000;
+  if (Number(c.req.header('Content-Length') ?? 0) > maxBody) return c.json({ error: 'body_too_large' }, 413);
   await next();
   c.header('X-Content-Type-Options', 'nosniff');
   c.header('Referrer-Policy', 'no-referrer');

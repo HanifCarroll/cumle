@@ -23,6 +23,7 @@
   <p id="summary" class="summary" aria-live="polite"></p>
   <p id="sync" class="sync" role="status"></p>
   <button id="filters-toggle" class="ghost filters-btn" aria-expanded="false" aria-controls="filters">Filters</button>
+  <button id="chat-toggle" class="ghost chat-btn" type="button" aria-expanded="false" aria-controls="chat-drawer">Ask</button>
 </header>
 <div id="backdrop" class="backdrop"></div>
 <div id="cards-view" class="layout">
@@ -71,12 +72,13 @@
     <div id="prep-bar" class="grammar-bar prep-bar" hidden></div>
     <div id="active-chips" class="active-chips" hidden></div>
     <article id="card" class="card"><p class="note">Loading…</p></article>
-    <p class="keys" aria-hidden="true"><span><kbd>Space</kbd> reveal</span><span><kbd>1</kbd> again</span><span><kbd>2</kbd> know it</span><span><kbd>A</kbd> play</span><span><kbd>S</kbd> slow</span><span><kbd>X</kbd> x-ray</span><span><kbd>F</kbd> filters</span><span><kbd>←</kbd><kbd>→</kbd> words</span></p>
+    <p class="keys" aria-hidden="true"><span><kbd>Space</kbd> reveal</span><span><kbd>1</kbd> again</span><span><kbd>2</kbd> know it</span><span><kbd>A</kbd> play</span><span><kbd>S</kbd> slow</span><span><kbd>X</kbd> x-ray</span><span><kbd>F</kbd> filters</span><span><kbd>C</kbd> ask</span><span><kbd>←</kbd><kbd>→</kbd> words</span></p>
   </main>
 </div>
 <section id="episodes-view" class="episodes-view" hidden aria-label="Episode Reader"></section>
 <section id="sprint-view" class="sprint-view" hidden aria-label="Recognition Sprint"></section>
 <section id="lessons-view" class="lessons-view" hidden aria-label="Grammar lessons"></section>
 <aside id="lesson-drawer" class="lesson-drawer" aria-label="Grammar lesson" aria-hidden="true"></aside>
+<aside id="chat-drawer" class="chat-drawer" aria-label="Ask DeepSeek" aria-hidden="true"></aside>
 </body>
 </html>

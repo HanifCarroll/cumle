@@ -259,6 +259,29 @@ export function createSprintController(deps: SprintDeps) {
   return {
     open: render,
     rerender: render,
+    getContext() {
+      const q = phase === 'active' ? questions[idx] : null;
+      const score = results.filter(r => r.correct).length;
+      return {
+        view: 'sprint' as const,
+        phase,
+        mode,
+        questionIndex: idx + 1,
+        totalQuestions: questions.length,
+        answered: results.length,
+        score,
+        timeLeft,
+        currentQuestion: q ? {
+          tr: q.tr,
+          colloquial: q.colloquial,
+          tag: q.tag,
+          prompt: q.prompt,
+          choices: q.choices,
+          targetWordIndex: q.targetWordIndex,
+        } : null,
+        feedback,
+      };
+    },
     setPaused(next: boolean) { paused = next; },
     leave() { stopTimers(); deps.player.stop(); phase = 'menu'; },
     handleKey(e: KeyboardEvent): boolean {

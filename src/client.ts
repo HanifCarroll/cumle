@@ -1,5 +1,6 @@
 // The study UI: Turkish sentence → one-step reveal (meanings, grammar chips, English) → Again / Know it,
 // plus real show audio & frames, i+1 ordering, Episode Reader & Prep, Ending X-Ray, 60s Sprints, and grammar lessons.
+import { createChatController, type ChatContextPayload } from './chat-ui';
 import { createEpisodesController } from './episodes-ui';
 import { GRAMMAR_BY_ID, GRAMMAR_TAGS, isGrammarTag, type GrammarGroup, type GrammarTagId } from './grammar';
 import { LESSONS } from './lessons';
@@ -94,6 +95,7 @@ const answered = new Map<number, number>(pending.map(a => [a.id, Infinity]));
 let sending = false, dropped = 0, acks = 0, saving = false;
 
 let episodesCtrl: ReturnType<typeof createEpisodesController>;
+let chatCtrl: ReturnType<typeof createChatController>;
 let sprintCtrl: ReturnType<typeof createSprintController>;
 
 function syncUrl(push = false) {
@@ -332,8 +334,9 @@ function wordCard(word: string, e: Entry): string {
   const knowBtn = lemma
     ? `<button class="know-word-btn${isKnown ? ' on' : ''}" type="button" data-lemma="${esc(lemma)}" data-known="${isKnown ? '0' : '1'}">${isKnown ? 'Known word ✓' : 'Know word'}</button>`
     : '';
+  const askBtn = `<button class="ask-word-btn" type="button" data-act="ask-word" data-ask="${esc(word)}">Ask</button>`;
   return `<div class="wordcard" id="wordcard">
-      <div class="head"><strong lang="tr">${esc(word)}</strong>${from}${knowBtn}</div>
+      <div class="head"><strong lang="tr">${esc(word)}</strong>${from}<span class="word-actions">${knowBtn}${askBtn}</span></div>
       <p class="meaning">${esc(e.meaning)}</p>${split}${x.text ? `<p class="parts">${esc(x.text)}</p>` : ''}${x.note ? `<p class="parts note-line">${esc(x.note)}</p>` : ''}</div>`;
 }
 
@@ -628,6 +631,7 @@ function setView(next: ViewName, opts: { push?: boolean; skipUrl?: boolean } = {
 }
 
 function openDrawer(tag: GrammarTagId) {
+  if (chatCtrl?.isOpen()) chatCtrl.close();
   drawerTag = tag;
   const el = $('lesson-drawer');
   el.innerHTML = lessonHtml(tag, 'drawer');
@@ -783,6 +787,64 @@ function playCurrentCard(rate = 1) {
   void player.play(id, occ[0], occ[1], occ[2], rate);
 }
 
+function getScreenContext(): ChatContextPayload {
+  if (view === 'episodes') return episodesCtrl.getContext();
+  if (view === 'sprint') return sprintCtrl.getContext();
+  if (view === 'lessons') {
+    return {
+      view: 'lessons',
+      openLesson: openLessonPage ? LESSONS[openLessonPage] : null,
+      studiedTags: [...studied],
+    };
+  }
+  const c = queue[0];
+  if (!c) return { view: 'cards', state, total, prepEp, filters };
+  const tr = pieces(c.tr);
+  const lit = pieces(c.literal);
+  const info = wordInfo(c, tr, lit);
+  const trWords = tr.filter(p => p.word).map(p => p.word);
+  const preferredEp = prepEp ?? (filters.ep ? Number(filters.ep) : undefined);
+  const meta = getMeta();
+  const mediaOcc = pickOcc(c.occ, meta.media ?? null, preferredEp);
+  const [ep, startMs] = mediaOcc ?? c.occ[0] ?? [c.eps[0], 0];
+  const selEntry = selected >= 0 ? info[selected] : null;
+  return {
+    view: 'cards',
+    card: {
+      tr: c.tr,
+      level: c.level,
+      type: c.type,
+      episode: ep,
+      time: clock(startMs),
+      alsoInEpisodes: c.eps.length > 1 ? c.eps : undefined,
+      status: c.review ? 'review' : 'new',
+      revealed,
+      colloquial: c.colloquial,
+      literal: c.literal,
+      tags: (c.tags ?? []).map(t => ({ id: t, label: GRAMMAR_BY_ID[t]?.label })),
+      words: info.map((e, idx) => ({
+        word: trWords[idx] ?? e?.w ?? '',
+        base: e?.base,
+        meaning: e?.meaning,
+        parts: e?.parts,
+        known: e ? knownSet.has(normalizeLemma(e.base || e.w || trWords[idx] || '')) : undefined,
+      })),
+      selectedWord: selEntry
+        ? {
+            index: selected,
+            word: trWords[selected] ?? selEntry.w,
+            base: selEntry.base,
+            meaning: selEntry.meaning,
+            parts: selEntry.parts,
+          }
+        : null,
+    },
+    prepEp,
+    filters,
+    openLesson: drawerTag ? LESSONS[drawerTag] : null,
+  };
+}
+
 function start() {
   episodesCtrl = createEpisodesController({
     container: $('episodes-view'),
@@ -811,14 +873,31 @@ function start() {
     onOpenLesson: openDrawer,
   });
 
-  const open = (on: boolean) => { document.body.classList.toggle('filters-open', on); $('filters-toggle').setAttribute('aria-expanded', String(on)); };
+  const open = (on: boolean) => {
+    if (on && chatCtrl?.isOpen() && window.innerWidth < 1000) chatCtrl.close();
+    document.body.classList.toggle('filters-open', on);
+    $('filters-toggle').setAttribute('aria-expanded', String(on));
+  };
+  chatCtrl = createChatController({
+    drawerEl: $('chat-drawer'),
+    toggleBtn: $<HTMLButtonElement>('chat-toggle'),
+    getContext: getScreenContext,
+    onOpenChange(on) {
+      document.body.classList.toggle('chat-open', on);
+      if (on) {
+        if (drawerTag) closeDrawer();
+        if (window.innerWidth < 1000 && document.body.classList.contains('filters-open')) open(false);
+      }
+    },
+  });
   $('tab-cards').onclick = () => setView('cards');
   $('tab-episodes').onclick = () => setView('episodes');
   $('tab-sprint').onclick = () => setView('sprint');
   $('tab-lessons').onclick = () => setView('lessons');
   $('filters-toggle').onclick = () => open(!document.body.classList.contains('filters-open'));
   $('filters-done').onclick = () => open(false);
-  $('backdrop').onclick = () => { if (drawerTag) closeDrawer(); else open(false); };
+  $('chat-toggle').onclick = () => chatCtrl.toggle();
+  $('backdrop').onclick = () => { if (drawerTag) closeDrawer(); else if (chatCtrl.isOpen()) chatCtrl.close(); else open(false); };
   $('filters-reset').onclick = () => { filters = structuredClone(DEFAULTS); filtersChanged(); };
   $('ep-prev').onclick = () => stepEpisode(-1);
   $('ep-next').onclick = () => stepEpisode(1);
@@ -858,6 +937,10 @@ function start() {
     const chip = t.closest<HTMLElement>('[data-open-lesson]');
     const lem = t.closest<HTMLElement>('[data-lemma]');
     if (chip && isGrammarTag(chip.dataset.openLesson)) openDrawer(chip.dataset.openLesson);
+    else if (act === 'ask-word') {
+      const w = t.closest<HTMLElement>('[data-ask]')?.dataset.ask;
+      if (w) chatCtrl.ask(`Explain "${w}" in this sentence.`);
+    }
     else if (lem) void toggleLemma(lem.dataset.lemma!, lem.dataset.known === '1');
     else if (w) select(Number(w.dataset.word));
     else if (act === 'play') playCurrentCard(1);
@@ -876,11 +959,13 @@ function start() {
     const t = e.target as HTMLElement;
     if (e.key === 'Escape') {
       if (drawerTag) closeDrawer();
+      else if (chatCtrl.isOpen()) chatCtrl.close();
       else if (document.body.classList.contains('filters-open')) open(false);
       else if (selected >= 0) select(selected);
       return;
     }
-    if (drawerTag || t.closest('select, input')) return;
+    if (drawerTag || t.closest('select, input, textarea')) return;
+    if (e.key.toLowerCase() === 'c' && !t.closest('button')) { e.preventDefault(); chatCtrl.toggle(); return; }
     if (view === 'sprint' && sprintCtrl.handleKey(e)) return;
     if (view !== 'cards' || !queue[0]) return;
     const k = e.key.toLowerCase();

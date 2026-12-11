@@ -353,5 +353,35 @@ export function createEpisodesController(deps: EpisodeDeps) {
       }
     },
     rerender: render,
+    getContext() {
+      const containerTop = deps.container.scrollTop;
+      const lineEls = [...deps.container.querySelectorAll<HTMLElement>('[data-ep-line-idx]')];
+      let firstVisible = 0;
+      for (const el of lineEls) {
+        if (el.offsetTop + el.offsetHeight >= containerTop) {
+          firstVisible = Number(el.dataset.epLineIdx) || 0;
+          break;
+        }
+      }
+      const start = Math.max(0, firstVisible - 3);
+      const visibleLines = lines.slice(start, start + 18).map((l, idx) => ({
+        index: start + idx + 1,
+        time: clock(l.startMs),
+        tr: l.tr,
+        en: l.colloquial,
+        breakdown: l.breakdown,
+      }));
+      const selLine = selectedWord ? lines[selectedWord.lineIdx] : null;
+      const selEntry = selLine?.breakdown?.[selectedWord!.wordIdx] ?? null;
+      return {
+        view: 'episodes' as const,
+        ep,
+        glossMode,
+        totalLines: total,
+        readabilityPct,
+        selectedWord: selEntry ? { lineTr: selLine?.tr, word: selEntry } : null,
+        visibleLines,
+      };
+    },
   };
 }
