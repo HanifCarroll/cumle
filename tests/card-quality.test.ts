@@ -1,4 +1,9 @@
+import { Database } from 'bun:sqlite';
 import { describe, expect, it } from 'bun:test';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buildPruneSql, pruneLowQuality, type D1Exec } from '../pipeline/prune-low-quality';
 import { isLowQualityCard, lowQualityReason } from '../src/card-quality';
 
 describe('lowQualityReason / isLowQualityCard', () => {
@@ -41,6 +46,89 @@ describe('lowQualityReason / isLowQualityCard', () => {
     ];
     for (const [tr, type, en] of keep) {
       expect(lowQualityReason(tr, type, en)).toBeNull();
+    }
+  });
+});
+
+function createFixtureDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'cumle-prune-test-'));
+  const db = new Database(join(dir, 'llm.sqlite'));
+  db.run('CREATE TABLE results (id INTEGER PRIMARY KEY, level TEXT, type TEXT, colloquial TEXT)');
+  db.run('CREATE TABLE uploaded (id INTEGER PRIMARY KEY)');
+  db.run('CREATE TABLE breakdowns (id INTEGER PRIMARY KEY, words TEXT)');
+
+  db.run("INSERT INTO results VALUES (1, 'A1', 'fragment', 'I, uh...'), (2, 'A1', 'statement', 'Hello, how are you?')");
+  db.run('INSERT INTO uploaded VALUES (1), (2)');
+  db.close();
+
+  const lines = [
+    JSON.stringify({ id: 1, tr: 'Ben ya...', words: 2, occ: [[1, 1000, 2000]] }),
+    JSON.stringify({ id: 2, tr: 'Merhaba, nasılsın?', words: 2, occ: [[1, 3000, 5000]] }),
+  ].join('\n') + '\n';
+  writeFileSync(join(dir, 'sentences.jsonl'), lines);
+  return dir;
+}
+
+describe('pruneLowQuality SQL generation & trigger safety', () => {
+  it('drops non-indexed scan triggers first, uses direct IN deletes, and recreates triggers in meta', () => {
+    const dir = createFixtureDir();
+    try {
+      const { prunedIds, keptTotal, files, restoreTriggersFile } = buildPruneSql({ data: dir, log: () => {} });
+      expect(prunedIds).toEqual([1]);
+      expect(keptTotal).toBe(1);
+      expect(files.length).toBe(5);
+      expect(files[0].endsWith('prune-000-drop-triggers.sql')).toBe(true);
+      expect(files[4].endsWith('-meta.sql')).toBe(true);
+
+      const dropSql = readFileSync(files[0], 'utf8');
+      expect(dropSql).toContain('DROP TRIGGER IF EXISTS sentences_after_delete_tags;');
+      expect(dropSql).toContain('DROP TRIGGER IF EXISTS sentences_after_delete_ux;');
+
+      const pkSql = readFileSync(files[1], 'utf8');
+      const sPos = pkSql.indexOf('DELETE FROM sentences WHERE id IN (1);');
+      const rPos = pkSql.indexOf('DELETE FROM reviews WHERE id IN (1);');
+      const vPos = pkSql.indexOf('DELETE FROM sentence_vocab WHERE id IN (1);');
+      expect(sPos).toBeGreaterThanOrEqual(0);
+      expect(rPos).toBeGreaterThan(sPos);
+      expect(vPos).toBeGreaterThan(rPos);
+
+      const tagsSql = readFileSync(files[2], 'utf8');
+      expect(tagsSql).toBe('DELETE FROM sentence_tags WHERE id IN (1);\n');
+      expect(tagsSql).not.toContain('TEMP TABLE');
+
+      const linesSql = readFileSync(files[3], 'utf8');
+      expect(linesSql).toBe('DELETE FROM episode_lines WHERE id IN (1);\n');
+      expect(linesSql).not.toContain('TEMP TABLE');
+
+      const metaSql = readFileSync(files[4], 'utf8');
+      expect(metaSql).toContain('CREATE TRIGGER IF NOT EXISTS sentences_after_delete_tags AFTER DELETE ON sentences BEGIN');
+      expect(metaSql).toContain('CREATE TRIGGER IF NOT EXISTS sentences_after_delete_ux AFTER DELETE ON sentences BEGIN');
+      expect(readFileSync(restoreTriggersFile, 'utf8')).toContain('CREATE TRIGGER IF NOT EXISTS sentences_after_delete_tags');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('restores dropped triggers via restore-triggers.sql if a middle chunk fails', () => {
+    const dir = createFixtureDir();
+    try {
+      const calls: string[][] = [];
+      const mockD1: D1Exec = args => {
+        calls.push(args);
+        if (args[2]?.endsWith('prune-001.sql')) {
+          return { exitCode: 1, out: 'simulated D1 error' };
+        }
+        return { exitCode: 0, out: '' };
+      };
+
+      const code = pruneLowQuality({ data: dir, apply: true, d1: mockD1, log: () => {} });
+      expect(code).toBe(1);
+      expect(calls.length).toBe(3);
+      expect(calls[0][2]?.endsWith('prune-000-drop-triggers.sql')).toBe(true);
+      expect(calls[1][2]?.endsWith('prune-001.sql')).toBe(true);
+      expect(calls[2][2]?.endsWith('restore-triggers.sql')).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
