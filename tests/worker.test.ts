@@ -343,6 +343,14 @@ describe('media R2 range streaming and Access enforcement', () => {
     expect(partial.headers.get('Content-Length')).toBe('100');
     expect(new Uint8Array(await partial.arrayBuffer())).toEqual(audioBytes.slice(100, 200));
 
+    // iOS AVPlayer sends Range: bytes=0-1 first to probe range support.
+    const probe = await call('/media/audio/3', { headers: { Range: 'bytes=0-1' } });
+    expect(probe.status).toBe(206);
+    expect(probe.headers.get('Content-Range')).toBe('bytes 0-1/2048');
+    expect(probe.headers.get('Content-Length')).toBe('2');
+    expect(probe.headers.get('Accept-Ranges')).toBe('bytes');
+    expect(new Uint8Array(await probe.arrayBuffer())).toEqual(audioBytes.slice(0, 2));
+
         const open = await call('/media/audio/3', { headers: { Range: 'bytes=0-' } });
     expect(open.status).toBe(206);
     expect(open.headers.get('Content-Range')).toBe('bytes 0-2047/2048');
