@@ -22,20 +22,40 @@ const wrangler: D1Exec = args => {
   return { exitCode: p.exitCode, out: `${p.stdout.toString()}\n${p.stderr.toString()}` };
 };
 
-// Keep each PK chunk small so sentences_after_delete triggers stay well under D1's per-file CPU limit.
-const CHUNK_IDS = 300;
-const STMT_IDS = 100;
+// PK deletes on sentences only fire sentences_after_delete (card_counts/card_index) once the two non-indexed scan triggers are dropped.
+const CHUNK_IDS = 1000;
+const STMT_IDS = 200;
+const SCAN_CHUNK_IDS = 4500;
 const PK_TABLES = ['sentences', 'reviews', 'sentence_vocab'] as const;
 
-function tempPruneSql(ids: number[], table: 'sentence_tags' | 'episode_lines'): string {
-  const stmts: string[] = ['CREATE TEMP TABLE _prune(id INTEGER PRIMARY KEY);'];
-  for (let i = 0; i < ids.length; i += 500) {
-    const vals = ids.slice(i, i + 500).map(id => `(${id})`).join(',');
-    stmts.push(`INSERT INTO _prune (id) VALUES ${vals};`);
+export const DROP_SCAN_TRIGGERS_SQL = [
+  'DROP TRIGGER IF EXISTS sentences_after_delete_tags;',
+  'DROP TRIGGER IF EXISTS sentences_after_delete_ux;',
+].join('\n') + '\n';
+
+export const CREATE_SCAN_TRIGGERS_SQL = [
+  'CREATE TRIGGER IF NOT EXISTS sentences_after_delete_tags AFTER DELETE ON sentences BEGIN',
+  '  DELETE FROM sentence_tags WHERE id = OLD.id;',
+  'END;',
+  'CREATE TRIGGER IF NOT EXISTS sentences_after_delete_ux AFTER DELETE ON sentences BEGIN',
+  '  DELETE FROM sentence_vocab WHERE id = OLD.id;',
+  '  DELETE FROM episode_lines WHERE id = OLD.id;',
+  'END;',
+].join('\n') + '\n';
+
+function writeScanPruneFiles(
+  outDir: string,
+  files: string[],
+  ids: number[],
+  table: 'sentence_tags' | 'episode_lines',
+  suffix: 'tags' | 'lines',
+): void {
+  for (let i = 0, part = 0; i < ids.length; i += SCAN_CHUNK_IDS, part++) {
+    const idList = ids.slice(i, i + SCAN_CHUNK_IDS).join(',');
+    const file = join(outDir, `prune-${String(files.length).padStart(3, '0')}-${suffix}-${part}.sql`);
+    writeFileSync(file, `DELETE FROM ${table} WHERE id IN (${idList});\n`);
+    files.push(file);
   }
-  stmts.push(`DELETE FROM ${table} WHERE id IN (SELECT id FROM _prune);`);
-  stmts.push('DROP TABLE _prune;');
-  return stmts.join('\n') + '\n';
 }
 
 export function buildPruneSql(opts: { data?: string; log?: (s: string) => void } = {}) {
@@ -108,60 +128,78 @@ export function buildPruneSql(opts: { data?: string; log?: (s: string) => void }
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(outDir, { recursive: true });
 
+  const restoreTriggersFile = join(outDir, 'restore-triggers.sql');
+  writeFileSync(restoreTriggersFile, CREATE_SCAN_TRIGGERS_SQL);
+
   const files: string[] = [];
-  for (let i = 0; i < prunedIds.length; i += CHUNK_IDS) {
-    const chunk = prunedIds.slice(i, i + CHUNK_IDS);
-    const stmts: string[] = [];
-    for (let j = 0; j < chunk.length; j += STMT_IDS) {
-      const idList = chunk.slice(j, j + STMT_IDS).join(',');
-      for (const table of PK_TABLES) {
-        stmts.push(`DELETE FROM ${table} WHERE id IN (${idList});`);
-      }
-    }
-    const file = join(outDir, `prune-${String(files.length).padStart(3, '0')}.sql`);
-    writeFileSync(file, stmts.join('\n') + '\n');
-    files.push(file);
-  }
-
   if (prunedIds.length) {
-    const tagsFile = join(outDir, `prune-${String(files.length).padStart(3, '0')}-tags.sql`);
-    writeFileSync(tagsFile, tempPruneSql(prunedIds, 'sentence_tags'));
-    files.push(tagsFile);
+    const dropFile = join(outDir, 'prune-000-drop-triggers.sql');
+    writeFileSync(dropFile, DROP_SCAN_TRIGGERS_SQL);
+    files.push(dropFile);
 
-    const linesFile = join(outDir, `prune-${String(files.length).padStart(3, '0')}-lines.sql`);
-    writeFileSync(linesFile, tempPruneSql(prunedIds, 'episode_lines'));
-    files.push(linesFile);
+    for (let i = 0; i < prunedIds.length; i += CHUNK_IDS) {
+      const chunk = prunedIds.slice(i, i + CHUNK_IDS);
+      const stmts: string[] = [];
+      for (let j = 0; j < chunk.length; j += STMT_IDS) {
+        const idList = chunk.slice(j, j + STMT_IDS).join(',');
+        for (const table of PK_TABLES) {
+          stmts.push(`DELETE FROM ${table} WHERE id IN (${idList});`);
+        }
+      }
+      const file = join(outDir, `prune-${String(files.length).padStart(3, '0')}.sql`);
+      writeFileSync(file, stmts.join('\n') + '\n');
+      files.push(file);
+    }
+
+    writeScanPruneFiles(outDir, files, prunedIds, 'sentence_tags', 'tags');
+    writeScanPruneFiles(outDir, files, prunedIds, 'episode_lines', 'lines');
   }
 
   const metaFile = join(outDir, `prune-${String(files.length).padStart(3, '0')}-meta.sql`);
   const vals = Object.entries(metaUpdates).map(([k, v]) => `(${lit(k)}, ${lit(JSON.stringify(v))})`).join(', ');
-  writeFileSync(metaFile, `DELETE FROM card_counts WHERE n <= 0;\nINSERT OR REPLACE INTO meta (key, value) VALUES ${vals};\n`);
+  writeFileSync(
+    metaFile,
+    `${CREATE_SCAN_TRIGGERS_SQL}DELETE FROM card_counts WHERE n <= 0;\nINSERT OR REPLACE INTO meta (key, value) VALUES ${vals};\n`,
+  );
   files.push(metaFile);
 
   log(`flagged ${prunedIds.length} low-quality cards (${keptTotal} kept); wrote ${files.length} SQL chunks`);
   log(`reasons: ${JSON.stringify(reasonCounts)}`);
-  return { prunedIds, keptTotal, reasonCounts, files };
+  return { prunedIds, keptTotal, reasonCounts, files, restoreTriggersFile };
 }
 
 export function pruneLowQuality(opts: { data: string; apply: boolean; d1?: D1Exec; log?: (s: string) => void }): number {
   const { data, apply, d1 = wrangler, log = console.log } = opts;
-  const { files, keptTotal } = buildPruneSql({ data, log });
+  const { files, keptTotal, restoreTriggersFile } = buildPruneSql({ data, log });
   if (!apply) return 0;
 
-  for (let i = 0; i < files.length; i++) {
-    const f = files[i];
-    if (i > 0) Bun.sleepSync(800);
-    let r = d1(['--yes', '--file', f]);
-    for (let attempt = 1; attempt <= 3 && r.exitCode !== 0 && /long-running import|SQLITE_BUSY/i.test(r.out); attempt++) {
-      log(`chunk ${i + 1}/${files.length} busy (retry ${attempt}/3)`);
-      Bun.sleepSync(4000);
-      r = d1(['--yes', '--file', f]);
+  let triggersDropped = false;
+  let triggersRestored = false;
+  try {
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      if (i > 0) Bun.sleepSync(800);
+      let r = d1(['--yes', '--file', f]);
+      for (let attempt = 1; attempt <= 3 && r.exitCode !== 0 && /long-running import|SQLITE_BUSY/i.test(r.out); attempt++) {
+        log(`chunk ${i + 1}/${files.length} busy (retry ${attempt}/3)`);
+        Bun.sleepSync(4000);
+        r = d1(['--yes', '--file', f]);
+      }
+      if (r.exitCode !== 0) {
+        log(`chunk ${i + 1}/${files.length} (${f}) failed: ${r.out.slice(-400)}`);
+        return 1;
+      }
+      if (f.endsWith('-drop-triggers.sql')) triggersDropped = true;
+      if (f.endsWith('-meta.sql')) triggersRestored = true;
+      log(`applied chunk ${i + 1}/${files.length}`);
     }
-    if (r.exitCode !== 0) {
-      log(`chunk ${i + 1}/${files.length} (${f}) failed: ${r.out.slice(-400)}`);
-      return 1;
+  } finally {
+    if (triggersDropped && !triggersRestored) {
+      const res = d1(['--yes', '--file', restoreTriggersFile]);
+      log(res.exitCode === 0
+        ? 'restored dropped triggers after chunk failure'
+        : `failed to restore dropped triggers: ${res.out.slice(-300)}`);
     }
-    log(`applied chunk ${i + 1}/${files.length}`);
   }
 
   const checkSql = [
@@ -169,6 +207,7 @@ export function pruneLowQuality(opts: { data: string; apply: boolean; d1?: D1Exe
     'SELECT COALESCE(SUM(n), 0) AS counts_ep0 FROM card_counts WHERE ep = 0;',
     'SELECT COUNT(*) AS idx_ep0 FROM card_index WHERE ep = 0;',
     'SELECT COUNT(*) AS reviews FROM reviews;',
+    "SELECT COUNT(*) AS triggers FROM sqlite_master WHERE type = 'trigger' AND name IN ('sentences_after_delete_tags', 'sentences_after_delete_ux');",
   ].join(' ');
   const chk = d1(['--json', '--command', checkSql]);
   if (chk.exitCode !== 0) {
@@ -180,8 +219,9 @@ export function pruneLowQuality(opts: { data: string; apply: boolean; d1?: D1Exe
   const countsN = res[1]?.results?.[0]?.counts_ep0 ?? -1;
   const idxN = res[2]?.results?.[0]?.idx_ep0 ?? -1;
   const reviewsN = res[3]?.results?.[0]?.reviews ?? -1;
-  log(`D1 check: sentences=${sentsN}, card_counts(ep=0)=${countsN}, card_index(ep=0)=${idxN}, reviews=${reviewsN}, expected_kept=${keptTotal}`);
-  if (sentsN !== countsN || idxN + reviewsN !== sentsN) {
+  const triggersN = res[4]?.results?.[0]?.triggers ?? -1;
+  log(`D1 check: sentences=${sentsN}, card_counts(ep=0)=${countsN}, card_index(ep=0)=${idxN}, reviews=${reviewsN}, triggers=${triggersN}, expected_kept=${keptTotal}`);
+  if (sentsN !== countsN || idxN + reviewsN !== sentsN || triggersN !== 2) {
     log('D1 invariant mismatch!');
     return 1;
   }
