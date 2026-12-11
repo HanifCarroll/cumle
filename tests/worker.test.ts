@@ -28,7 +28,7 @@ beforeAll(async () => {
 });
 afterAll(() => mf.dispose());
 beforeEach(async () => {
-  await db.batch([db.prepare('DELETE FROM sentences'), db.prepare('DELETE FROM reviews'), db.prepare('DELETE FROM meta')]);
+  await db.batch([db.prepare('DELETE FROM sentences'), db.prepare('DELETE FROM reviews'), db.prepare('DELETE FROM meta'), db.prepare('DELETE FROM sentence_tags')]);
   await db.batch(rows.map(([id, tr, lit, col, level, type, words, eps]) =>
     db.prepare('INSERT INTO sentences (id, tr, literal, colloquial, level, type, words, n_occ, eps, occ) VALUES (?,?,?,?,?,?,?,?,?,?)').bind(id, tr, lit, col, level, type, words, eps.length, JSON.stringify(eps), JSON.stringify(eps.map(e => [e, 1000, 2000])))));
   await db.prepare("INSERT INTO meta VALUES ('levels', ?), ('total', '5'), ('episodes', '[[3,3],[70,3]]')").bind(JSON.stringify({ A1: 3, A2: 1, B1: 1 })).run();
@@ -72,7 +72,7 @@ describe('cards', () => {
   });
   it('returns full card fields', async () => {
     const r = await (await call('/api/cards?levels=B1')).json() as any;
-    expect(r.cards[0]).toEqual({ id: 3, tr: 'Gelince haber ver.', literal: 'come-when news give.', colloquial: 'Let me know when you get here.', level: 'B1', type: 'imperative', words: 3, n_occ: 1, eps: [70], occ: [[70, 1000, 2000]], breakdown: null, review: null });
+    expect(r.cards[0]).toEqual({ id: 3, tr: 'Gelince haber ver.', literal: 'come-when news give.', colloquial: 'Let me know when you get here.', level: 'B1', type: 'imperative', words: 3, n_occ: 1, eps: [70], occ: [[70, 1000, 2000]], breakdown: null, tags: [], review: null });
   });
   it('rejects invalid filters', async () => {
     for (const q of ['levels=Z9', 'types=poem', 'ep=abc', 'len=huge']) expect((await call('/api/cards?' + q)).status).toBe(400);
@@ -279,5 +279,42 @@ describe('meta', () => {
     await post({ id: 1, result: 'again' });
     const m = await (await call('/api/meta')).json() as any;
     expect(m).toMatchObject({ total: 5, levels: { A1: 3, A2: 1, B1: 1 }, episodes: [[3, 3], [70, 3]], reviewed: 1, due: 0 });
+  });
+});
+
+describe('grammar tags and watched-episode filters', () => {
+  it('filters cards by grammar tag, length, and maxEp, and includes due reviews first', async () => {
+    await db.batch([
+      db.prepare("INSERT INTO sentence_tags VALUES ('to-e', 2, 'A1', 'question', 0, 3)"),
+      db.prepare("INSERT INTO sentence_tags VALUES ('to-e', 5, 'A2', 'statement', 2, 3)"),
+      db.prepare("INSERT INTO sentence_tags VALUES ('when-ince', 3, 'B1', 'imperative', 0, 70)"),
+      db.prepare("INSERT OR REPLACE INTO meta VALUES ('tags', ?)").bind(JSON.stringify({ 'to-e': 2, 'when-ince': 1 })),
+    ]);
+
+    const m = await (await call('/api/meta')).json() as any;
+    expect(m.tags).toEqual({ 'to-e': 2, 'when-ince': 1 });
+
+    expect(await cards('tag=to-e')).toEqual([2, 5]);
+    expect(await cards('tag=to-e&len=short')).toEqual([2]);
+    expect(await cards('tag=when-ince&maxEp=63')).toEqual([]);
+    expect(await cards('tag=when-ince&maxEp=70')).toEqual([3]);
+
+    // Due reviews come first inside a tag filter
+    await post({ id: 5, result: 'again' });
+    await db.prepare('UPDATE reviews SET due = 0 WHERE id = 5').run();
+    const r = await (await call('/api/cards?tag=to-e')).json() as any;
+    expect(r.cards.map((c: any) => c.id)).toEqual([5, 2]);
+    expect(r.due).toBe(1);
+    expect(r.total).toBe(2);
+  });
+
+  it('filters by maxEp without a tag and rejects invalid tag/maxEp values', async () => {
+    const r = await (await call('/api/cards?maxEp=10')).json() as any;
+    expect(r.cards.map((c: any) => c.id)).toEqual([1, 2, 5]);
+    expect(r.total).toBeNull();
+
+    for (const q of ['tag=not-a-tag', 'maxEp=0', 'maxEp=abc']) {
+      expect((await call('/api/cards?' + q)).status).toBe(400);
+    }
   });
 });

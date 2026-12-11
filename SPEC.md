@@ -61,18 +61,21 @@ sentences(id INTEGER PRIMARY KEY, tr TEXT, literal TEXT, colloquial TEXT, level 
   breakdown TEXT /* JSON [{w,base,meaning,parts},...] one per word, or NULL */)
 reviews(id INTEGER PRIMARY KEY /* sentence id */, due INTEGER /* ms */, interval REAL /* days */, reps INTEGER, lapses INTEGER,
   last INTEGER /* ms of the last answer; also the review's version, so it always increases */)  -- index reviews_due(due)
-meta(key TEXT PRIMARY KEY, value TEXT)  -- 'episodes' JSON [[ep, sentences]], 'levels' JSON {A1: n, ...}, 'updated'
+meta(key TEXT PRIMARY KEY, value TEXT)  -- 'episodes' JSON [[ep, sentences]], 'levels' JSON {A1: n, ...}, 'tags' JSON {tag: n, ...}, 'updated'
 -- Kept by triggers (Decision 8). ep 0 is "all episodes"; len is 0 short, 1 medium, 2 long.
 card_index(ep, id, level, type, len, PRIMARY KEY (ep, id)) WITHOUT ROWID  -- sentences with no review; index card_index_cell(ep, level, type, len, id)
 card_counts(ep, level, type, len, n, PRIMARY KEY (ep, level, type, len)) WITHOUT ROWID  -- all sentences per cell
+-- Populated by pipeline/export-tags.ts (migration 0004).
+sentence_tags(tag, id, level, type, len, min_ep, PRIMARY KEY (tag, id)) WITHOUT ROWID  -- index sentence_tags_filter(tag, level, len, min_ep, id)
 ```
 
 ## API (UI hostname, Access JWT required)
 
-- `GET /api/meta` → `{episodes:[[ep,count]], levels:{A1:n,...}, types:{...}, total, reviewed, due}`.
-- `GET /api/cards?levels=A1,A2&types=statement,question&ep=70&len=short|medium|long&limit=20&after=<id>` → `{cards:[Card], due:n, total:n}`. Due cards first (oldest due), then new cards in ID order. `after` returns only new cards with a larger ID (the next page). `due` is the number of due cards that match; `total` is the number of sentences that match, reviewed or not. `len`: short is 1 to 4 words, medium 5 to 9, long 10 or more.
+- `GET /api/meta` → `{episodes:[[ep,count]], levels:{A1:n,...}, types:{...}, tags:{tag:n,...}, total, reviewed, due}`.
+- `GET /api/cards?levels=A1,A2&types=statement,question&ep=70&maxEp=63&len=short|medium|long&tag=<grammarTag>&limit=20&after=<id>` → `{cards:[Card], due:n, total:n|null}`. Due cards first (oldest due), then new cards in ID order. `after` returns only new cards with a larger ID (the next page). `tag` filters via `sentence_tags`. `maxEp` filters to sentences appearing by that episode (ignored when exact `ep` is set; returns `total: null` when used without `tag`). `due` is the number of due cards that match; `total` is the number of matching sentences. `len`: short is 1 to 4 words, medium 5 to 9, long 10 or more.
 - `POST /api/review` `{id, result:"again"|"known", seen?:n}` → `{id, due, interval, last, applied}`. With `seen`, the answer applies only if the review's `last` equals it (0 means no review yet); otherwise nothing is written, `applied` is false, and the current state is returned. Without `seen` it always applies. Unknown ID → 404.
-- Card: `{id, tr, literal, colloquial, level, type, words, eps:[...], occ:[[ep,startMs,endMs]], n_occ, breakdown:null|[{w,base,meaning,parts}], review:null|{due,interval,reps,last}}`. A stored breakdown that isn't a JSON array of word entries comes back as `null`.
+- Card: `{id, tr, literal, colloquial, level, type, words, eps:[...], occ:[[ep,startMs,endMs]], n_occ, breakdown:null|[{w,base,meaning,parts}], tags:string[], review:null|{due,interval,reps,last}}`. A stored breakdown that isn't a JSON array of word entries comes back as `null`.
+- UI includes **Cards** and **Lessons** views (`src/lessons.ts` holds 16 reading-only grammar lessons) connected two ways: tappable grammar chips on revealed cards open a slide-over lesson drawer, and each lesson launches filtered practice (short phrases or all sentences) back in **Cards**.
 
 All other paths serve the static app through the Worker. Errors are JSON `{error}`.
 
@@ -93,3 +96,10 @@ The account is on Workers Paid, so D1 has no daily caps; rows read still matter 
 - `/api/cards` reads 100 to 250 rows for any filter (`bun scripts/measure.ts` prints the numbers): the cell counts for one episode, the due reviews, and the cards it returns.
 - `/api/review` is one D1 round trip: about 16 rows read and 4 written for a first answer (the review plus the sentence's `card_index` rows), 1 written after that.
 - Per-level counts live in `meta`, and per-filter counts in `card_counts`, never in `COUNT(*)` over `sentences`.
+
+## Grammar tags and integrated reading lessons (2026-12-11)
+
+- **Canonical grammar tags (`src/grammar.ts`):** 16 reading-focused patterns (`object-i`, `to-e`, `in-de`, `from-den`, `let-me-eyim`, `can-ebil`, `cant-eme`, `have-to-lazim`, `reported-mis`, `clause-dik`, `participle-en`, `when-ince`, `while-ken`, `and-then-ip`, `purpose-mek-icin`, `if-se`), computed deterministically from `tr` and `breakdown` via `detectGrammarTags`.
+- **Lessons (`src/lessons.ts`):** One concise, plain-English, reading-only lesson per grammar tag bundled in the client. Reachable both from tappable grammar chips on revealed flashcards (slide-over drawer / mobile bottom sheet) and from the top-level **Lessons** tab, with one-click **Practice short phrases** and **Practice all sentences** jumps into the card queue.
+- **Additive D1 index (`migrations/0004_grammar_tags.sql`):** `sentence_tags(tag, id, level, type, len, min_ep)` populated from the Pro via `bun pipeline/export-tags.ts --apply`, which also stores per-tag counts in `meta` under key `'tags'`.
+- **API additions:** `GET /api/meta` includes `tags`. `GET /api/cards` accepts optional `tag=<id>` and `maxEp=<n>` (watched episodes up to `n`, returning `total: null` when `maxEp` filters without a tag so no full-table count runs), and every returned card includes `tags: GrammarTagId[]`.
