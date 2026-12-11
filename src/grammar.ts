@@ -125,9 +125,9 @@ export function detectGrammarTags(tr: string, breakdown: readonly BreakdownEntry
 
       if (
         DATIVE_PRONOUNS.has(w) ||
-        (!verb && /(?:^|\s|\+)[-‑–]\s?(?:y|n)?[ae](?=$|[\s:=,;+])/.test(parts) && /\b(?:to|toward|into|onto|dative)\b/.test(parts)) ||
+        (!verb && /(?:^|\s|\+)[-‑–]\s?(?:y|n)?[ae](?=$|[\s:=,;+])/.test(parts) && /\b(?:to|toward|into|onto|for|dative)\b/.test(parts)) ||
         (verb && /(?:^|\s|\+)[-‑–]\s?(?:y)?[ae](?=$|[\s:=,;+])/.test(parts) && /\b(?:to|purpose|toward)\b/.test(parts)) ||
-        endings.some(x => /^(?:y|n)?[ae]$/.test(lower(x.text)) && /\b(?:to|toward|into|onto)\b/.test(lower(x.meaning)))
+        endings.some(x => /^(?:y|n)?[ae]$/.test(lower(x.text)) && /\b(?:to|toward|into|onto|for)\b/.test(lower(x.meaning)))
       ) {
         found.add('to-e');
       }
@@ -152,7 +152,7 @@ export function detectGrammarTags(tr: string, breakdown: readonly BreakdownEntry
       if (
         verb && (
           /(?:^|\s|\+)[-‑–]\s?(?:y)?[ae](?:y[ıi]m|l[ıi]m)(?=$|[\s:=,;+])/.test(parts) ||
-          /\b(?:let me|let's|lets|shall i|shall we|optative)\b/.test(parts) ||
+          /\b(?:let me|lets|shall i|shall we|optative)\b/.test(parts) ||
           endings.some(x => /^(?:y)?[ae](?:y[ıi]m|l[ıi]m)$/.test(lower(x.text)))
         )
       ) {
@@ -170,7 +170,7 @@ export function detectGrammarTags(tr: string, breakdown: readonly BreakdownEntry
       if (
         verb && (
           /(?:^|\s|\+)[-‑–]\s?(?:y)?[ae]m[ae]/.test(parts) ||
-          /\b(?:can't|cannot|couldn't|unable|inability)\b/.test(parts)
+          /\b(?:cant|cannot|couldnt|unable|inability)\b/.test(parts)
         )
       ) {
         found.add('cant-eme');
