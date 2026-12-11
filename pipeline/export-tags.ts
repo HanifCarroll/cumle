@@ -33,7 +33,7 @@ export function exportTags(opts: { data: string; apply: boolean; d1?: D1Exec; lo
     }
   }
 
-  const db = new Database(join(data, 'llm.sqlite'), { readonly: true });
+  const db = new Database(join(data, 'llm.sqlite'));
   const levels = new Map((db.query('SELECT id, level FROM results').all() as { id: number; level: string }[]).map(r => [r.id, r.level]));
   const types = new Map((db.query('SELECT id, type FROM results').all() as { id: number; type: string }[]).map(r => [r.id, r.type]));
   const uploadedIds = new Set((db.query('SELECT id FROM uploaded').all() as { id: number }[]).map(r => r.id));

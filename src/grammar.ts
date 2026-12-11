@@ -3,9 +3,18 @@ import { words } from './words';
 
 export type BreakdownEntry = { w: string; base?: string; meaning?: string; parts?: string };
 
-export type GrammarGroup = 'Noun endings' | 'Verbs, wants, and ability' | 'Connecting clauses';
+export type GrammarGroup =
+  | 'Core tenses and questions'
+  | 'Noun endings'
+  | 'Verbs, wants, and ability'
+  | 'Connecting clauses';
 
 export type GrammarTagId =
+  | 'not-me'
+  | 'present-iyor'
+  | 'past-di'
+  | 'future-ecek'
+  | 'question-mi'
   | 'object-i'
   | 'to-e'
   | 'in-de'
@@ -32,6 +41,11 @@ export type GrammarTagMeta = {
 };
 
 export const GRAMMAR_TAGS: readonly GrammarTagMeta[] = [
+  { id: 'not-me', ending: '-me / -ma / -mez / -maz', label: '-me / -ma / -mez / -maz (not, won’t)', chip: '-me not', group: 'Core tenses and questions' },
+  { id: 'present-iyor', ending: '-iyor / -ıyor / -uyor / -üyor', label: '-iyor / -ıyor (now, usually)', chip: '-iyor now', group: 'Core tenses and questions' },
+  { id: 'past-di', ending: '-di / -dı / -ti / -tı', label: '-di / -dı / -ti / -tı (past)', chip: '-di past', group: 'Core tenses and questions' },
+  { id: 'future-ecek', ending: '-ecek / -acak', label: '-ecek / -acak (will)', chip: '-ecek will', group: 'Core tenses and questions' },
+  { id: 'question-mi', ending: 'mi / mı / mu / mü', label: 'mi / mı / mu / mü (yes/no question)', chip: 'mi? question', group: 'Core tenses and questions' },
   { id: 'object-i', ending: '-i / -ı / -u / -ü', label: '-i / -ı / -u / -ü (object)', chip: '-i object', group: 'Noun endings' },
   { id: 'to-e', ending: '-e / -a', label: '-e / -a (to)', chip: '-e to', group: 'Noun endings' },
   { id: 'in-de', ending: '-de / -da / -te / -ta', label: '-de / -da (in, at, on)', chip: '-de in/at', group: 'Noun endings' },
@@ -61,6 +75,19 @@ const isVerb = (base?: string) => !!base && /(?:mak|mek)$/.test(lower(base));
 
 const OBJECT_PRONOUNS = new Set(['beni', 'seni', 'onu', 'bunu', 'şunu', 'bizi', 'sizi', 'onları', 'bunları', 'şunları', 'kimi', 'neyi', 'nereyi', 'burayı', 'orayı', 'şurayı']);
 const DATIVE_PRONOUNS = new Set(['bana', 'sana', 'ona', 'buna', 'şuna', 'bize', 'size', 'onlara', 'bunlara', 'şunlara', 'kime', 'neye', 'nereye', 'buraya', 'oraya', 'şuraya']);
+const QUESTION_WORDS = new Set([
+  'mi', 'mı', 'mu', 'mü',
+  'miyim', 'mıyım', 'muyum', 'müyüm',
+  'misin', 'mısın', 'musun', 'müsün',
+  'miyiz', 'mıyız', 'muyuz', 'müyüz',
+  'misiniz', 'mısınız', 'musunuz', 'müsünüz',
+  'miler', 'mılar', 'mular', 'müler',
+  'miydi', 'mıydı', 'muydu', 'müydü',
+  'miydim', 'mıydım', 'muydum', 'müydüm',
+  'miydin', 'mıydın', 'muydun', 'müydün',
+  'miymiş', 'mıymış', 'muymuş', 'müymüş',
+  'midir', 'mıdır', 'mudur', 'müdür',
+]);
 const LAZIM_WORDS = new Set(['lazım', 'gerek', 'gerekiyor', 'gerekir', 'gerekti', 'gerekecek', 'gerekmez', 'gerekmeyecek']);
 const NON_IF_BASES = new Set(['neyse', 'yoksa', 'kimse', 'herkes', 'kilise', 'kase', 'lise']);
 const NON_KEN_BASES = new Set(['erken', 'diken', 'teken', 'mesken', 'etken', 'iletken', 'çekingen']);
@@ -73,6 +100,7 @@ export function detectGrammarTags(tr: string, breakdown: readonly BreakdownEntry
 
   for (let i = 0; i < toks.length; i++) {
     const w = toks[i];
+    if (QUESTION_WORDS.has(w)) found.add('question-mi');
     if (OBJECT_PRONOUNS.has(w)) found.add('object-i');
     if (DATIVE_PRONOUNS.has(w)) found.add('to-e');
 
@@ -114,6 +142,53 @@ export function detectGrammarTags(tr: string, breakdown: readonly BreakdownEntry
       const verb = isVerb(base);
       const exp = explain(e.w, e.parts ?? '', e.base ?? '');
       const endings = exp.split?.endings ?? [];
+
+      const isCantWord = verb && (
+        /(?:^|\s|\+)[-‑–]\s?(?:y)?[ae]m[ae]/.test(parts) ||
+        /\b(?:cant|cannot|couldnt|unable|inability)\b/.test(parts) ||
+        (/(?:^|\s|\+)[-‑–]\s?(?:y)?[ae]\s+ability\b/.test(parts) && /[-‑–]\s?m[aeıiuü]\b/.test(parts))
+      );
+
+      if (QUESTION_WORDS.has(w) || /\b(?:question particle|yes\/no question)\b/.test(parts)) {
+        found.add('question-mi');
+      }
+
+      if (
+        verb && !isCantWord && (
+          /(?:^|\s|\+)[-‑–]\s?m[ae]z(?=$|[\s:=,;+])/.test(parts) ||
+          (/(?:^|\s|\+)[-‑–]\s?m[aeıiuü](?=$|[\s:=,;+])/.test(parts) && /\b(?:not|negat|dont|doesnt|didnt|wont)\b/.test(parts)) ||
+          endings.some(x => /^m(?:[ae]z|[aeıiuü])$/.test(lower(x.text)) && /\b(?:not|negat|dont|doesnt|didnt|wont)\b/.test(lower(x.meaning)))
+        )
+      ) {
+        found.add('not-me');
+      }
+
+      if (
+        verb && (
+          /(?:^|\s|\+)[-‑–]\s?[ıiuü]?yor(?=$|[\s:=,;+])/.test(parts) ||
+          endings.some(x => /^[ıiuü]?yor$/.test(lower(x.text)))
+        )
+      ) {
+        found.add('present-iyor');
+      }
+
+      if (
+        verb && (
+          (/(?:^|\s|\+)[-‑–]\s?[dt][ıiuü](?=$|[\s:=,;+])/.test(parts) && /\bpast\b/.test(parts)) ||
+          endings.some(x => /^[dt][ıiuü]$/.test(lower(x.text)) && /\bpast\b/.test(lower(x.meaning)))
+        )
+      ) {
+        found.add('past-di');
+      }
+
+      if (
+        verb && (
+          /(?:^|\s|\+)[-‑–]\s?(?:y)?[ae]c[ae][kğ](?=$|[\s:=,;+])/.test(parts) ||
+          endings.some(x => /^(?:y)?[ae]c[ae][kğ]$/.test(lower(x.text)))
+        )
+      ) {
+        found.add('future-ecek');
+      }
 
       if (
         OBJECT_PRONOUNS.has(w) ||
@@ -167,12 +242,7 @@ export function detectGrammarTags(tr: string, breakdown: readonly BreakdownEntry
         found.add('can-ebil');
       }
 
-      if (
-        verb && (
-          /(?:^|\s|\+)[-‑–]\s?(?:y)?[ae]m[ae]/.test(parts) ||
-          /\b(?:cant|cannot|couldnt|unable|inability)\b/.test(parts)
-        )
-      ) {
+      if (isCantWord) {
         found.add('cant-eme');
       }
 

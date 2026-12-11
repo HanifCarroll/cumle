@@ -45,44 +45,72 @@ describe('detectGrammarTags', () => {
     ])).toContain('let-me-eyim');
   });
 
+  it('detects core beginner tenses, negative verbs, and yes/no questions', () => {
+    expect(detectGrammarTags('Olmaz olmaz, bunu yapmaz, yapamaz.', [
+      { w: 'Olmaz', base: 'olmak', meaning: "no, that won't do", parts: '-maz negative general form' },
+      { w: 'olmaz', base: 'olmak', meaning: "no, that won't do", parts: '-maz negative general form' },
+      { w: 'bunu', base: 'bu', meaning: 'this', parts: '-nu marks the object' },
+      { w: 'yapmaz', base: 'yapmak', meaning: "he won't do it", parts: '-maz negative general present' },
+      { w: 'yapamaz', base: 'yapmak', meaning: "he can't do it", parts: '-amaz cannot do, in the general present' },
+    ])).toEqual(['not-me', 'object-i', 'cant-eme']);
+
+    // Plain "can't" alone must not trigger plain negative not-me.
+    expect(detectGrammarTags('Yapamam.', [
+      { w: 'Yapamam', base: 'yapmak', meaning: "I can't do it", parts: '-ama cannot + -m I' },
+    ])).toEqual(['cant-eme']);
+
+    expect(detectGrammarTags('Kızı getirebiliyor musun, getiremiyor musun?', [
+      { w: 'Kızı', base: 'kız', meaning: 'the girl', parts: '-ı marks the object' },
+      { w: 'getirebiliyor', base: 'getirmek', meaning: 'can bring', parts: '-ebil can + -iyor now' },
+      { w: 'musun', base: 'mi', meaning: 'question', parts: '-sun you' },
+      { w: 'getiremiyor', base: 'getirmek', meaning: "can't bring", parts: '-emi cannot + -yor now' },
+      { w: 'musun', base: 'mi', meaning: 'question', parts: '-sun you' },
+    ])).toEqual(['present-iyor', 'question-mi', 'object-i', 'can-ebil', 'cant-eme']);
+
+    expect(detectGrammarTags('Yarın geleceğim.', [
+      { w: 'Yarın', base: 'yarın', meaning: 'tomorrow', parts: '' },
+      { w: 'geleceğim', base: 'gelmek', meaning: 'I will come', parts: '-ecek future + -im I' },
+    ])).toEqual(['future-ecek']);
+  });
+
   it('rejects common look-alikes', () => {
     // Possessive -i ("her friend") is not object-i
     expect(detectGrammarTags('Arkadaşı geldi.', [
       { w: 'Arkadaşı', base: 'arkadaş', meaning: 'his friend', parts: '-ı his' },
       { w: 'geldi', base: 'gelmek', meaning: 'came', parts: '-di past' },
-    ])).toEqual([]);
+    ])).toEqual(['past-di']);
 
     // Plain negative -me ("I am not going") is not cant-eme
     expect(detectGrammarTags('Gitmiyorum.', [
       { w: 'Gitmiyorum', base: 'gitmek', meaning: 'I am not going', parts: '-mi not + -yor now + -um I' },
-    ])).toEqual([]);
+    ])).toEqual(['not-me', 'present-iyor']);
 
     // Standalone particle "de" ("too") is not locative in-de
     expect(detectGrammarTags('Ben de geldim.', [
       { w: 'Ben', base: 'ben', meaning: 'I', parts: '' },
       { w: 'de', base: 'de', meaning: 'too', parts: '' },
       { w: 'geldim', base: 'gelmek', meaning: 'I came', parts: '-di past + -m I' },
-    ])).toEqual([]);
+    ])).toEqual(['past-di']);
 
     // Plain 1pl past "geldik" (-di + -k) is not clause-dik
     expect(detectGrammarTags('Biz geldik.', [
       { w: 'Biz', base: 'biz', meaning: 'we', parts: '' },
       { w: 'geldik', base: 'gelmek', meaning: 'we came', parts: '-di past + -k we' },
-    ])).toEqual([]);
+    ])).toEqual(['past-di']);
 
     // Standalone gitmem without lazım/gerek is not have-to-lazim
     expect(detectGrammarTags('Bir yere gitmem.', [
       { w: 'Bir', base: 'bir', meaning: 'a', parts: '' },
       { w: 'yere', base: 'yer', meaning: 'to a place', parts: '-e to' },
       { w: 'gitmem', base: 'gitmek', meaning: "I won't go", parts: '-me not + -m I' },
-    ])).toEqual(['to-e']);
+    ])).toEqual(['not-me', 'to-e']);
 
     // Fixed discourse words neyse / yoksa are not if-se, erken is not while-ken
     expect(detectGrammarTags('Neyse, erken geldik.', [
       { w: 'Neyse', base: 'neyse', meaning: 'anyway', parts: '' },
       { w: 'erken', base: 'erken', meaning: 'early', parts: '' },
       { w: 'geldik', base: 'gelmek', meaning: 'we came', parts: '-di past + -k we' },
-    ])).toEqual([]);
+    ])).toEqual(['past-di']);
   });
 
   it('validates tag IDs and ships a complete lesson for every tag', () => {

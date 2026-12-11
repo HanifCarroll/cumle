@@ -50,6 +50,11 @@ const lower = (s: string) => s.toLocaleLowerCase('tr').replace(/['’‘]/g, '')
 
 const PLAIN_NEG_RE = /(?:^|\s|\+)[-‑–]\s?(?:m[ae]|m[ıiuü]|maz|mez)(?=$|[\s:=,;+])/i;
 const SHORT_MEANING: Record<GrammarTagId, string> = {
+  'not-me': 'not / don’t / won’t (-me / -mez)',
+  'present-iyor': 'happening now / usually (-iyor)',
+  'past-di': 'finished past action (-di / -tı)',
+  'future-ecek': 'will / going to (-ecek / -acak)',
+  'question-mi': 'yes/no question (mi / mı)',
   'object-i': 'the specific thing / me / him (-i)',
   'to-e': 'to / toward / at (-e)',
   'in-de': 'in / at / on (-de)',

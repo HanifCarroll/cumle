@@ -19,6 +19,17 @@ function endingMatchesTag(word: string, base: string, parts: string, endingsText
   if (!tag || !isGrammarTag(tag)) return false;
   const w = lower(word), b = lower(base), p = lower(parts), e = lower(endingsText);
   switch (tag) {
+    case 'not-me':
+      return (!/[ae]m[ae]/.test(e) && (/^m(?:[ae]z|[aeıiuü])$/.test(e) || (/m[ae]z$/.test(e) && !/[ae]m[ae]z$/.test(w)))) ||
+        (/(?:mak|mek)$/.test(b) && !/[ae]m[ae]/.test(p) && /\b(?:not|negat)\b/.test(p) && /[-‑–]\s?m[aeıiuü]/.test(p));
+    case 'present-iyor':
+      return /[ıiuü]?yor/.test(e) || (/(?:mak|mek)$/.test(b) && /[ıiuü]yor/.test(w));
+    case 'past-di':
+      return /^[dt][ıiuü]$/.test(e) || (/(?:mak|mek)$/.test(b) && /(?:^|\s|\+)[-‑–]\s?[dt][ıiuü](?=$|[\s:=,;+])/.test(p) && /\bpast\b/.test(p));
+    case 'future-ecek':
+      return /[ae]c[ae][kğ]/.test(e) || (/(?:mak|mek)$/.test(b) && /[ae]c[ae][kğ]/.test(w));
+    case 'question-mi':
+      return /^m[ıiuü](?:y[ıiuü]m|s[ıiuü]n|y[ıiuü]z|s[ıiuü]n[ıiuü]z|l[ae]r|yd[ıiuü]|ym[ıiuü]ş|d[ıiuü]r)?$/.test(w) || /\b(?:question particle|yes\/no question)\b/.test(p);
     case 'object-i':
       return /^(?:y|n)?[ıiuü]$/.test(e) || /(?:^|\s|\+)[-‑–]?(?:y|n)?[ıiuü]\b/.test(p) && /\b(?:object|accusative|definite)\b/.test(p);
     case 'to-e':
