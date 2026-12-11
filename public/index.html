@@ -16,6 +16,8 @@
   <h1>Cümle</h1>
   <nav class="tabs" aria-label="Views">
     <button id="tab-cards" class="tab" type="button" aria-current="page">Cards</button>
+    <button id="tab-episodes" class="tab" type="button">Episodes</button>
+    <button id="tab-sprint" class="tab" type="button">Sprint</button>
     <button id="tab-lessons" class="tab" type="button">Lessons</button>
   </nav>
   <p id="summary" class="summary" aria-live="polite"></p>
@@ -30,6 +32,13 @@
       <button id="filters-reset" class="link" type="button">Reset</button>
       <button id="filters-done" class="ghost" type="button">Done</button>
     </div>
+    <fieldset>
+      <legend>Order</legend>
+      <div id="sort-mode" class="pills cols-2">
+        <label class="pill"><input type="radio" name="sort" value="smart" checked><span>Smart (i+1)</span></label>
+        <label class="pill"><input type="radio" name="sort" value="shuffle"><span>Shuffle</span></label>
+      </div>
+    </fieldset>
     <fieldset>
       <legend>Grammar</legend>
       <select id="tag" aria-label="Grammar tag"><option value="">All grammar</option></select>
@@ -47,14 +56,18 @@
       <label class="watched-toggle"><input id="watched-only" type="checkbox"><span>Watched only</span></label>
       <label class="watched-ep"><span>up to ep</span><input id="watched-max" type="number" min="1" max="104" value="63"></label>
     </div>
+    <label class="watched-toggle autoplay-row"><input id="autoplay-audio" type="checkbox"><span>Auto-play card audio</span></label>
     <p id="match" class="match"></p>
   </aside>
   <main>
+    <div id="prep-bar" class="grammar-bar prep-bar" hidden></div>
     <div id="grammar-bar" class="grammar-bar" hidden></div>
     <article id="card" class="card"><p class="note">Loading…</p></article>
-    <p class="keys" aria-hidden="true"><span><kbd>Space</kbd> reveal</span><span><kbd>1</kbd> again</span><span><kbd>2</kbd> know it</span><span><kbd>←</kbd><kbd>→</kbd> words</span></p>
+    <p class="keys" aria-hidden="true"><span><kbd>Space</kbd> reveal</span><span><kbd>1</kbd> again</span><span><kbd>2</kbd> know it</span><span><kbd>A</kbd> play</span><span><kbd>S</kbd> slow</span><span><kbd>X</kbd> x-ray</span><span><kbd>←</kbd><kbd>→</kbd> words</span></p>
   </main>
 </div>
+<section id="episodes-view" class="episodes-view" hidden aria-label="Episode Reader"></section>
+<section id="sprint-view" class="sprint-view" hidden aria-label="Recognition Sprint"></section>
 <section id="lessons-view" class="lessons-view" hidden aria-label="Grammar lessons"></section>
 <aside id="lesson-drawer" class="lesson-drawer" aria-label="Grammar lesson" aria-hidden="true"></aside>
 </body>

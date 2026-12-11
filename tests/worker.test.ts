@@ -6,9 +6,9 @@ import app from '../src/index';
 import { updateBreakdown, upsertSentences } from '../pipeline/sql';
 
 // Synthetic sentences only.
-let mf: Miniflare, db: D1Database;
+let mf: Miniflare, db: D1Database, media: R2Bucket;
 const assets = { fetch: async () => new Response('shell', { headers: { 'Content-Type': 'text/html' } }) } as unknown as Fetcher;
-const local = () => ({ DB: db, ASSETS: assets, DEV_ALLOW_INSECURE: 'true' });
+const local = () => ({ DB: db, ASSETS: assets, MEDIA: media, DEV_ALLOW_INSECURE: 'true' });
 const call = (path: string, init: RequestInit = {}, env: object = local(), base = 'http://localhost') => app.request(base + path, init, env);
 const post = (body: unknown) => call('/api/review', { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } });
 
@@ -21,14 +21,15 @@ const rows = [
 ] as const;
 
 beforeAll(async () => {
-  mf = new Miniflare({ modules: true, script: 'export default {fetch(){return new Response("")}}', compatibilityDate: '2026-07-30', d1Databases: ['DB'] });
+  mf = new Miniflare({ modules: true, script: 'export default {fetch(){return new Response("")}}', compatibilityDate: '2026-07-30', d1Databases: ['DB'], r2Buckets: ['MEDIA'] });
   db = (await mf.getD1Database('DB')) as unknown as D1Database;
+  media = (await mf.getR2Bucket('MEDIA')) as unknown as R2Bucket;
   // Migrations run as wrangler runs them: whole files, so trigger bodies (which contain semicolons) stay intact.
   for (const f of readdirSync('migrations').sort()) await db.exec(readFileSync(`migrations/${f}`, 'utf8').replace(/--.*$/gm, '').replace(/\s*\n\s*/g, ' '));
 });
 afterAll(() => mf.dispose());
 beforeEach(async () => {
-  await db.batch([db.prepare('DELETE FROM sentences'), db.prepare('DELETE FROM reviews'), db.prepare('DELETE FROM meta'), db.prepare('DELETE FROM sentence_tags')]);
+  await db.batch([db.prepare('DELETE FROM sentences'), db.prepare('DELETE FROM reviews'), db.prepare('DELETE FROM meta'), db.prepare('DELETE FROM sentence_tags'), db.prepare('DELETE FROM sentence_vocab'), db.prepare('DELETE FROM lemma_freq'), db.prepare('DELETE FROM known_lemmas'), db.prepare('DELETE FROM episode_lines')]);
   await db.batch(rows.map(([id, tr, lit, col, level, type, words, eps]) =>
     db.prepare('INSERT INTO sentences (id, tr, literal, colloquial, level, type, words, n_occ, eps, occ) VALUES (?,?,?,?,?,?,?,?,?,?)').bind(id, tr, lit, col, level, type, words, eps.length, JSON.stringify(eps), JSON.stringify(eps.map(e => [e, 1000, 2000])))));
   await db.prepare("INSERT INTO meta VALUES ('levels', ?), ('total', '5'), ('episodes', '[[3,3],[70,3]]')").bind(JSON.stringify({ A1: 3, A2: 1, B1: 1 })).run();
@@ -316,5 +317,109 @@ describe('grammar tags and watched-episode filters', () => {
     for (const q of ['tag=not-a-tag', 'maxEp=0', 'maxEp=abc']) {
       expect((await call('/api/cards?' + q)).status).toBe(400);
     }
+  });
+});
+
+describe('media R2 range streaming and Access enforcement', () => {
+  it('streams full and byte-range audio clips and WebP sprite sheets, failing closed behind Access', async () => {
+    const audioBytes = new Uint8Array(2048);
+    for (let i = 0; i < audioBytes.length; i++) audioBytes[i] = i % 251;
+    await media.put('audio/ep003.m4a', audioBytes, { httpMetadata: { contentType: 'audio/mp4' } });
+    await media.put('sheets/ep003/sheet-01.webp', new Uint8Array([82, 73, 70, 70]), { httpMetadata: { contentType: 'image/webp' } });
+
+    const unauth = await call('/media/audio/3', {}, { DB: db, ASSETS: assets, MEDIA: media }, 'https://cumle.hanifcarroll.com');
+    expect(unauth.status).toBe(403);
+
+    const full = await call('/media/audio/3');
+    expect(full.status).toBe(200);
+    expect(full.headers.get('Content-Type')).toBe('audio/mp4');
+    expect(full.headers.get('Accept-Ranges')).toBe('bytes');
+    expect(full.headers.get('Cache-Control')).toContain('immutable');
+    expect(new Uint8Array(await full.arrayBuffer())).toEqual(audioBytes);
+
+    const partial = await call('/media/audio/3', { headers: { Range: 'bytes=100-199' } });
+    expect(partial.status).toBe(206);
+    expect(partial.headers.get('Content-Range')).toBe('bytes 100-199/2048');
+    expect(partial.headers.get('Content-Length')).toBe('100');
+    expect(new Uint8Array(await partial.arrayBuffer())).toEqual(audioBytes.slice(100, 200));
+
+    expect((await call('/media/audio/3', { headers: { Range: 'bytes=5000-6000' } })).status).toBe(416);
+    expect((await call('/media/audio/99')).status).toBe(404);
+    expect((await call('/media/audio/999')).status).toBe(400);
+
+    const sheet = await call('/media/sheet/3/1');
+    expect(sheet.status).toBe(200);
+    expect(sheet.headers.get('Content-Type')).toBe('image/webp');
+    expect(sheet.headers.get('Cache-Control')).toContain('immutable');
+    expect((await call('/media/sheet/3/0')).status).toBe(400);
+    expect((await call('/media/sheet/3/2')).status).toBe(404);
+  });
+});
+
+describe('smart i+1 ordering, known lemmas, episode reader, and sprint', () => {
+  it('orders cards i+1 first via known_lemmas and supports /api/lemma toggles', async () => {
+    await db.batch([
+      db.prepare('UPDATE sentences SET breakdown = ? WHERE id = 1').bind(JSON.stringify([{ w: 'Su', base: 'su', meaning: 'water' }, { w: 'istiyorum', base: 'istemek', meaning: 'I want' }])),
+      db.prepare('UPDATE sentences SET breakdown = ? WHERE id = 2').bind(JSON.stringify([{ w: 'Nereye', base: 'nere', meaning: 'where to' }, { w: 'gidiyorsun', base: 'gitmek', meaning: 'you are going' }])),
+      db.prepare("INSERT INTO lemma_freq VALUES ('gitmek', 1, 500), ('istemek', 2, 400), ('su', 5, 200), ('nere', 120, 20)"),
+      db.prepare("INSERT INTO sentence_vocab VALUES (1, ?, 2, 5, 10)").bind(JSON.stringify(['su', 'istemek'])),
+      db.prepare("INSERT INTO sentence_vocab VALUES (2, ?, 2, 120, 100)").bind(JSON.stringify(['nere', 'gitmek'])),
+    ]);
+
+    // Know "istemek": sentence 1 becomes i+1 (only "su" unknown), sentence 2 has 2 unknowns -> sentence 1 wins even with exclude test.
+    const tog = await call('/api/lemma', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lemma: 'İstemek', known: true }),
+    });
+    expect(tog.status).toBe(200);
+    expect(await tog.json()).toMatchObject({ lemma: 'istemek', known: true, knownWords: 1 });
+
+    const r = await (await call('/api/cards?levels=A1&types=statement,question&sort=smart')).json() as any;
+    expect(r.cards[0].id).toBe(1);
+    expect(r.cards[0].unknownLemmas).toEqual(['su']);
+    expect(r.cards[0].knownCount).toBe(1);
+
+    const ex = await (await call('/api/cards?levels=A1&types=statement,question&sort=smart&exclude=1')).json() as any;
+    expect(ex.cards.map((c: any) => c.id)).not.toContain(1);
+
+    // Reviewing known learns remaining words automatically
+    const rev = await (await post({ id: 1, result: 'known' })).json() as any;
+    expect(rev.knownWords).toBeGreaterThanOrEqual(2);
+    expect(await db.prepare("SELECT strength FROM known_lemmas WHERE lemma = 'su'").first()).toEqual({ strength: 1 });
+
+    const untog = await call('/api/lemma', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lemma: 'su', known: false }),
+    });
+    expect((await untog.json()) as any).toMatchObject({ lemma: 'su', known: false });
+  });
+
+  it('returns chronological episode lines, pre-watch prep cards, and unambiguous sprint questions', async () => {
+    await db.batch([
+      db.prepare('UPDATE sentences SET breakdown = ? WHERE id = 1').bind(JSON.stringify([{ w: 'Su', base: 'su', meaning: 'water' }, { w: 'istiyorum', base: 'istemek', meaning: 'I want', parts: 'iste- want + -iyor (now) + -um (I)' }])),
+      db.prepare('UPDATE sentences SET breakdown = ? WHERE id = 2').bind(JSON.stringify([{ w: 'Nereye', base: 'nere', meaning: 'to where', parts: 'nere + -ye (to)' }, { w: 'gidiyorsun', base: 'gitmek', meaning: 'you go', parts: 'git- go + -iyor (now) + -sun (you)' }])),
+      db.prepare("INSERT INTO episode_lines VALUES (3, 5000, 7000, 2), (3, 1000, 2500, 1)"),
+      db.prepare("INSERT INTO sentence_tags VALUES ('to-e', 2, 'A1', 'question', 0, 3)"),
+      db.prepare("INSERT INTO known_lemmas VALUES ('istemek', 1, 1000)"),
+    ]);
+
+    const ep = await (await call('/api/episode/3')).json() as any;
+    expect(ep.total).toBe(2);
+    expect(ep.lines.map((l: any) => l.id)).toEqual([1, 2]);
+    expect(ep.lines[0].startMs).toBe(1000);
+    expect(ep.knownLemmas).toEqual(['istemek']);
+
+    const prep = await (await call('/api/episode/3/prep')).json() as any;
+    expect(prep.ep).toBe(3);
+    expect(prep.totalLines).toBe(2);
+    expect(prep.knownWordShare).toBeGreaterThan(0);
+    expect(prep.cards[0].id).toBe(1); // i+1 card prioritized
+
+    const sprint = await (await call('/api/sprint?mode=cases&count=5')).json() as any;
+    expect(sprint.questions.length).toBeGreaterThanOrEqual(1);
+    expect(sprint.questions[0].tag).toBe('to-e');
+    expect(sprint.questions[0].choices).toHaveLength(2);
   });
 });

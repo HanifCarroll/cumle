@@ -1,10 +1,11 @@
 import { Hono } from 'hono';
 import { accessAllowed, isLocal } from './auth';
 import { api } from './api';
+import { media } from './media';
 import type { AppEnv } from './env';
 
 const HOST = 'cumle.hanifcarroll.com';
-const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 
 const app = new Hono<AppEnv>();
 app.use('*', async (c, next) => {
@@ -20,6 +21,7 @@ app.use('*', async (c, next) => {
 app.use('/api/*', async (c, next) => { await next(); c.header('Cache-Control', 'private, no-store'); });
 app.route('/api', api);
 app.all('/api/*', c => c.json({ error: 'not_found' }, 404));
+app.route('/media', media);
 app.get('*', async c => {
   const res = await c.env.ASSETS.fetch(c.req.raw);
   const headers = new Headers(res.headers);
