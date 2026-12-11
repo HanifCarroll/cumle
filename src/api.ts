@@ -414,13 +414,13 @@ api.get('/episode/:ep/prep', async c => {
   const db = c.env.DB;
 
   const [rowsRes, knownSet] = await Promise.all([
-    db.prepare(`SELECT ${COLS}, MIN(el.start_ms) AS first_ms, COUNT(*) AS ep_occ, r.due, r.interval, r.reps, r.last, sv.lemmas AS sv_lemmas
+    db.prepare(`SELECT ${COLS}, MIN(el.start_ms) AS first_ms, MIN(el.end_ms) AS first_end_ms, COUNT(*) AS ep_occ, r.due, r.interval, r.reps, r.last, sv.lemmas AS sv_lemmas
       FROM episode_lines el
       JOIN sentences s ON s.id = el.id
       LEFT JOIN reviews r ON r.id = el.id
       LEFT JOIN sentence_vocab sv ON sv.id = el.id
       WHERE el.ep = ?
-      GROUP BY el.id`).bind(ep).all<Row & { first_ms: number; ep_occ: number }>(),
+      GROUP BY el.id`).bind(ep).all<Row & { first_ms: number; first_end_ms: number; ep_occ: number }>(),
     loadKnownLemmas(db),
   ]);
 
@@ -448,15 +448,17 @@ api.get('/episode/:ep/prep', async c => {
 
   const knownWordShare = totalLemmaOcc ? Number((knownLemmaOcc / totalLemmaOcc).toFixed(3)) : 0;
 
-  // Focus unreviewed sentences that teach frequent unknown words cleanly (ideally i+1, 2-9 words).
-  const scored = parsed
-    .filter(x => x.row.due == null && x.unknown.length >= 1)
+  // Focus unreviewed multi-word non-fragment sentences that teach frequent unknown words cleanly.
+  const allUnrev = parsed.filter(x => x.row.due == null && x.unknown.length >= 1);
+  const richUnrev = allUnrev.filter(x => x.row.words >= 2 && x.row.type !== 'fragment' && x.row.type !== 'interjection');
+  const pool = richUnrev.length >= limit ? richUnrev : allUnrev;
+  const scored = pool
     .map(x => {
       const bestUnknown = [...x.unknown].sort((a, b) => (unknownEpFreq.get(b) ?? 0) - (unknownEpFreq.get(a) ?? 0))[0];
       const bestFreq = unknownEpFreq.get(bestUnknown) ?? 1;
-      const lenBonus = x.row.words >= 2 && x.row.words <= 8 ? 20 : 0;
-      const i1Bonus = x.unknown.length === 1 ? 100 : x.unknown.length === 2 ? 40 : Math.max(0, 15 - x.unknown.length * 4);
-      const score = i1Bonus + bestFreq * 8 + x.row.ep_occ * 3 + lenBonus - x.unknown.length * 5;
+      const lenBonus = x.row.words >= 3 && x.row.words <= 8 ? 40 : x.row.words === 2 ? 15 : -20;
+      const i1Bonus = x.unknown.length === 1 ? 100 : x.unknown.length === 2 ? 45 : Math.max(0, 15 - x.unknown.length * 4);
+      const score = i1Bonus + Math.min(bestFreq, 20) * 6 + x.row.ep_occ * 2 + lenBonus - x.unknown.length * 5;
       return { ...x, bestUnknown, score };
     })
     .sort((a, b) => b.score - a.score || a.row.words - b.row.words || a.row.id - b.row.id);
@@ -482,7 +484,13 @@ api.get('/episode/:ep/prep', async c => {
     ep,
     totalLines,
     knownWordShare,
-    cards: chosen.map(x => card(x.row, knownSet, ep)),
+    cards: chosen.map(x => {
+      const out = card(x.row, knownSet, ep);
+      if (out.occ[0]?.[0] !== ep) {
+        out.occ.unshift([ep, x.row.first_ms, x.row.first_end_ms]);
+      }
+      return out;
+    }),
   });
 });
 
@@ -503,9 +511,9 @@ api.get('/sprint', async c => {
 
   if (modeRaw === 'cant-vs-not' || modeRaw === 'mixed') {
     const [cantHi, cantLo, negHi] = await db.batch([
-      db.prepare(`SELECT ${COLS} FROM sentence_tags st JOIN sentences s ON s.id = st.id WHERE st.tag = 'cant-eme' AND st.len IN (0, 1) AND st.id >= ?${epClause} ORDER BY st.id LIMIT 30`).bind(pivot, ...epBind),
-      db.prepare(`SELECT ${COLS} FROM sentence_tags st JOIN sentences s ON s.id = st.id WHERE st.tag = 'cant-eme' AND st.len IN (0, 1) AND st.id < ?${epClause} ORDER BY st.id LIMIT 30`).bind(pivot, ...epBind),
-      db.prepare(`SELECT ${COLS} FROM sentences s WHERE s.words BETWEEN 2 AND 7 AND s.id >= ? AND s.breakdown IS NOT NULL ORDER BY s.id LIMIT 90`).bind(pivot),
+      db.prepare(`SELECT ${COLS} FROM sentence_tags st JOIN sentences s ON s.id = st.id WHERE st.tag = 'cant-eme' AND st.len IN (0, 1) AND st.id >= ?${epClause} ORDER BY st.id LIMIT 18`).bind(pivot, ...epBind),
+      db.prepare(`SELECT ${COLS} FROM sentence_tags st JOIN sentences s ON s.id = st.id WHERE st.tag = 'cant-eme' AND st.len IN (0, 1) AND st.id < ?${epClause} ORDER BY st.id LIMIT 18`).bind(pivot, ...epBind),
+      db.prepare(`SELECT ${COLS} FROM sentences s WHERE s.words BETWEEN 2 AND 7 AND s.id >= ? AND s.breakdown IS NOT NULL ORDER BY s.id LIMIT 35`).bind(pivot),
     ]);
     candidateRows.push(...(cantHi.results as Row[]), ...(cantLo.results as Row[]), ...(negHi.results as Row[]));
   }
@@ -513,8 +521,8 @@ api.get('/sprint', async c => {
   if (modeRaw !== 'cant-vs-not') {
     const tags = modeMeta.tags.filter(t => t !== 'cant-eme');
     if (tags.length) {
-      const q1 = `SELECT ${COLS} FROM sentence_tags st JOIN sentences s ON s.id = st.id WHERE st.tag IN (${marks(tags.length)}) AND st.len IN (0, 1) AND st.id >= ?${epClause} ORDER BY st.id LIMIT 80`;
-      const q2 = `SELECT ${COLS} FROM sentence_tags st JOIN sentences s ON s.id = st.id WHERE st.tag IN (${marks(tags.length)}) AND st.len IN (0, 1) AND st.id < ?${epClause} ORDER BY st.id LIMIT 80`;
+      const q1 = `SELECT ${COLS} FROM sentence_tags st JOIN sentences s ON s.id = st.id WHERE st.tag IN (${marks(tags.length)}) AND st.len IN (0, 1) AND st.id >= ?${epClause} ORDER BY st.id LIMIT 32`;
+      const q2 = `SELECT ${COLS} FROM sentence_tags st JOIN sentences s ON s.id = st.id WHERE st.tag IN (${marks(tags.length)}) AND st.len IN (0, 1) AND st.id < ?${epClause} ORDER BY st.id LIMIT 32`;
       const [hi, lo] = await db.batch([
         db.prepare(q1).bind(...tags, pivot, ...epBind),
         db.prepare(q2).bind(...tags, pivot, ...epBind),
