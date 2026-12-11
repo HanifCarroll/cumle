@@ -23,7 +23,7 @@ export type EpisodeLine = {
   review: null | { due: number; interval: number; reps: number; last: number };
 };
 
-type GlossMode = 'unknown' | 'all' | 'off';
+import type { GlossMode } from './url-state';
 
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const clock = (ms: number) => {
@@ -42,6 +42,7 @@ export type EpisodeDeps = {
   onMarkWatched: (ep: number) => void;
   onOpenLesson: (tag: GrammarTagId) => void;
   onToggleLemma: (lemma: string, known: boolean) => Promise<void>;
+  onStateChange?: (ep: number, gloss: GlossMode, push: boolean) => void;
   knownSet: Set<string>;
 };
 
@@ -235,8 +236,10 @@ export function createEpisodesController(deps: EpisodeDeps) {
   deps.container.addEventListener('change', e => {
     const sel = (e.target as HTMLElement).closest<HTMLSelectElement>('#ep-reader-select');
     if (sel) {
+      const next = Number(sel.value);
       deps.player.stop();
-      void fetchEpisode(Number(sel.value), 0);
+      deps.onStateChange?.(next, glossMode, true);
+      void fetchEpisode(next, 0);
     }
   });
 
@@ -247,6 +250,7 @@ export function createEpisodesController(deps: EpisodeDeps) {
       const next = Math.min(104, Math.max(1, ep + Number(stepBtn.dataset.epStep)));
       if (next !== ep) {
         deps.player.stop();
+        deps.onStateChange?.(next, glossMode, true);
         void fetchEpisode(next, 0);
       }
       return;
@@ -266,6 +270,7 @@ export function createEpisodesController(deps: EpisodeDeps) {
     const glossBtn = t.closest<HTMLElement>('[data-ep-gloss]');
     if (glossBtn) {
       glossMode = glossBtn.dataset.epGloss as GlossMode;
+      deps.onStateChange?.(ep, glossMode, false);
       render();
       return;
     }
@@ -329,9 +334,19 @@ export function createEpisodesController(deps: EpisodeDeps) {
   });
 
   return {
-    open(targetEp?: number) {
+    open(targetEp?: number, nextGloss?: GlossMode) {
+      if (nextGloss) glossMode = nextGloss;
       const nextEp = targetEp ?? (lines.length ? ep : Math.min(104, deps.getWatchedMax() + 1));
       if (!lines.length || (targetEp != null && targetEp !== ep)) {
+        void fetchEpisode(nextEp, 0);
+      } else {
+        render();
+      }
+    },
+    getState() { return { ep, glossMode }; },
+    applyState(nextEp: number | null, nextGloss: GlossMode) {
+      glossMode = nextGloss;
+      if (nextEp != null && nextEp !== ep) {
         void fetchEpisode(nextEp, 0);
       } else {
         render();

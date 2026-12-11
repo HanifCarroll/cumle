@@ -1,4 +1,4 @@
-// The study UI: Turkish sentence → word by word and literal → natural English → Again / Know it,
+// The study UI: Turkish sentence → one-step reveal (meanings, grammar chips, English) → Again / Know it,
 // plus real show audio & frames, i+1 ordering, Episode Reader & Prep, Ending X-Ray, 60s Sprints, and grammar lessons.
 import { createEpisodesController } from './episodes-ui';
 import { GRAMMAR_BY_ID, GRAMMAR_TAGS, isGrammarTag, type GrammarGroup, type GrammarTagId } from './grammar';
@@ -6,6 +6,7 @@ import { LESSONS } from './lessons';
 import { createClipPlayer, pickOcc, spriteFrame, type MediaMeta } from './media-player';
 import { outbox, type Answer } from './outbox';
 import { explain } from './parts';
+import { hasUrlAppParams, parseUrlState, serializeUrlState, type FilterState, type ViewName } from './url-state';
 import { createSprintController } from './sprint-ui';
 import { extractLemmas, normalizeLemma } from './vocab';
 import { pieces, type Piece } from './words';
@@ -37,17 +38,7 @@ type Meta = {
   media?: MediaMeta | null;
   knownWords?: number;
 };
-type Filters = {
-  levels: string[];
-  types: string[];
-  ep: string;
-  len: string;
-  tag: GrammarTagId | '';
-  watchedOnly: boolean;
-  watchedMax: number;
-  sort: 'smart' | 'shuffle';
-  autoplay: boolean;
-};
+type Filters = FilterState;
 
 const LEVELS = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
 const TYPES = ['statement', 'question', 'imperative', 'exclamation', 'interjection', 'fragment'];
@@ -84,14 +75,14 @@ function loadFilters(): Filters {
 let filters = loadFilters();
 let studied = new Set<string>(stored<string[]>(STUDIED_KEY, []));
 let xrayOn = Boolean(stored<boolean>(XRAY_KEY, false));
-let view: 'cards' | 'episodes' | 'sprint' | 'lessons' = 'cards';
+let view: ViewName = 'cards';
 let openLessonPage: GrammarTagId | null = null;
 let drawerTag: GrammarTagId | null = null;
 
 let prepEp: number | null = null;
 let prepKnownShare: number | null = null;
 
-let queue: Card[] = [], step = 0, selected = -1;
+let queue: Card[] = [], revealed = false, selected = -1;
 let total: number | null = 0, dueLeft = 0, state: 'loading' | 'ready' | 'error' = 'loading';
 let generation = 0, inFlight: AbortController | null = null, loading = false, exhausted = false, cursor = 0, debounce = 0, dirty = false;
 let stale = false, recheck = false;
@@ -104,6 +95,23 @@ let sending = false, dropped = 0, acks = 0, saving = false;
 
 let episodesCtrl: ReturnType<typeof createEpisodesController>;
 let sprintCtrl: ReturnType<typeof createSprintController>;
+
+function syncUrl(push = false) {
+  const epState = episodesCtrl?.getState();
+  const nextSearch = serializeUrlState({
+    view,
+    filters,
+    xray: xrayOn,
+    prepEp,
+    readerEp: epState ? epState.ep : null,
+    readerGloss: epState ? epState.glossMode : 'unknown',
+    lesson: openLessonPage,
+  }, DEFAULTS);
+  if (window.location.search === nextSearch) return;
+  const nextUrl = window.location.pathname + nextSearch;
+  if (push) history.pushState(null, '', nextUrl);
+  else history.replaceState(null, '', nextUrl);
+}
 
 const player = createClipPlayer(() => {
   if (view === 'cards') render(false);
@@ -164,7 +172,7 @@ function answer(result: 'again' | 'known') {
 
 function advance() {
   const c = queue.shift();
-  saving = false; step = 0; selected = -1;
+  saving = false; revealed = false; selected = -1;
   if (c?.review) dueLeft = Math.max(0, dueLeft - 1);
   if (!prepEp) {
     if (!queue.length) exhausted = false;
@@ -177,7 +185,7 @@ function invalidate() {
   inFlight?.abort(); generation++;
   player.stop();
   loading = false; exhausted = false; recheck = false; cursor = 0;
-  queue = []; step = 0; selected = -1; saving = false;
+  queue = []; revealed = false; selected = -1; saving = false;
 }
 const setStale = (on: boolean) => { stale = on; $('card').classList.toggle('stale', on); };
 
@@ -191,10 +199,11 @@ function syncKnownFromCards(cards: Card[]) {
   }
 }
 
-async function startPrep(ep: number) {
+async function startPrep(ep: number, push = true) {
   prepEp = ep;
   prepKnownShare = null;
-  setView('cards');
+  setView('cards', { skipUrl: true });
+  syncUrl(push);
   invalidate();
   state = 'loading';
   render(false);
@@ -221,9 +230,10 @@ function exitPrep(openEp?: number) {
   prepEp = null;
   prepKnownShare = null;
   if (openEp != null) {
-    setView('episodes');
     episodesCtrl.open(backEp ?? undefined);
+    setView('episodes', { push: true });
   } else {
+    syncUrl(true);
     void load(true);
   }
 }
@@ -285,10 +295,11 @@ async function load(replace: boolean) {
   }
 }
 
-function filtersChanged() {
+function filtersChanged(skipUrl = false) {
   prepEp = null;
   prepKnownShare = null;
   store(FILTERS_KEY, filters);
+  if (!skipUrl) syncUrl(false);
   paintFilters();
   invalidate();
   setStale(true);
@@ -402,11 +413,12 @@ function paintBars() {
 function toggleXray() {
   xrayOn = !xrayOn;
   store(XRAY_KEY, xrayOn);
+  syncUrl(false);
   if (view === 'cards') render(false);
   else if (view === 'episodes') episodesCtrl.rerender();
 }
 
-function render(entering: boolean, revealed = false) {
+function render(entering: boolean, justRevealed = false) {
   paintBars();
   const el = $('card'), c = queue[0], meta = getMeta();
   if (state === 'ready') {
@@ -450,7 +462,7 @@ function render(entering: boolean, revealed = false) {
   const sentence = tr.map(p => {
     if (!p.word) return esc(p.pre);
     i++;
-    const gloss = step >= 1 && info[i] ? `<span class="gloss">${esc(info[i]!.meaning)}</span>` : '';
+    const gloss = revealed && info[i] ? `<span class="gloss">${esc(info[i]!.meaning)}</span>` : '';
     const xt = xrayMap?.get(i);
     const labelHtml = xt && xt.endingsText
       ? `${esc(xt.root)}<span class="xray-end${xt.isTarget ? ' xray-target' : ''}">${esc(xt.endingsText)}</span>`
@@ -469,7 +481,7 @@ function render(entering: boolean, revealed = false) {
   const literal = lit.map(p => (p.word && aligned ? `<span class="c${++j === selected ? ' on' : ''}" data-word="${j}">${esc(p.pre + p.word + p.post)}</span>` : esc(p.pre + p.word + p.post))).join(' ');
   const next = c.review && c.review.interval > 0 ? c.review.interval * 2.5 : 1;
   const size = c.tr.length > 160 ? ' longer' : c.tr.length > 70 ? ' long' : '';
-  const tagsHtml = step >= 1 && c.tags?.length
+  const tagsHtml = revealed && c.tags?.length
     ? `<div class="tag-chips">${c.tags.map(t => `<button class="tag-chip" type="button" data-open-lesson="${esc(t)}">${esc(GRAMMAR_BY_ID[t].chip)}</button>`).join('')}</div>`
     : '';
 
@@ -514,15 +526,15 @@ function render(entering: boolean, revealed = false) {
       <span class="status">${c.review ? 'Review' : 'New'}</span>
     </div>
     ${mediaHtml}
-    <p class="tr${size}${step >= 1 ? ' glossed' : ''}" lang="tr">${sentence}</p>
+    <p class="tr${size}${revealed ? ' glossed' : ''}" lang="tr">${sentence}</p>
     ${wordcard}
     ${tagsHtml}
     <div class="layers">
-      ${step >= 1 && !plain ? `<div class="layer${revealed && step === 1 ? ' in' : ''}"><h2>Literal, word for word</h2><p class="literal">${literal}</p></div>` : ''}
-      ${step >= 2 ? `<div class="layer${revealed ? ' in' : ''}"><h2>Natural English</h2><p class="english">${esc(c.colloquial)}</p></div>` : ''}
+      ${revealed && !plain ? `<div class="layer${justRevealed ? ' in' : ''}"><h2>Literal, word for word</h2><p class="literal">${literal}</p></div>` : ''}
+      ${revealed ? `<div class="layer${justRevealed ? ' in' : ''}"><h2>Natural English</h2><p class="english">${esc(c.colloquial)}</p></div>` : ''}
     </div>
-    <div class="actions">${saving ? '<button class="reveal" disabled>Saving your answer…</button>' : step < 2
-      ? `<button class="reveal" data-act="reveal">${step === 0 ? 'Show word by word' : 'Show natural English'}</button>`
+    <div class="actions">${saving ? '<button class="reveal" disabled>Saving your answer…</button>' : !revealed
+      ? `<button class="reveal" data-act="reveal">Show answer</button>`
       : `<button class="again" data-act="again">Again<small>in 1 minute</small></button><button class="known" data-act="known">Know it<small>in ${days(next)}</small></button>`}</div>`;
 
   if (entering && mediaOcc) {
@@ -532,7 +544,7 @@ function render(entering: boolean, revealed = false) {
 }
 
 function reveal() {
-  if (queue[0] && step < 2) { step++; render(false, true); }
+  if (queue[0] && !revealed) { revealed = true; render(false, true); }
 }
 function select(i: number) {
   selected = i === selected ? -1 : i;
@@ -591,7 +603,8 @@ function paintLessons() {
   }).join('');
 }
 
-function setView(next: 'cards' | 'episodes' | 'sprint' | 'lessons') {
+function setView(next: ViewName, opts: { push?: boolean; skipUrl?: boolean } = {}) {
+  const push = opts.push ?? true;
   if (view !== next) player.stop();
   view = next;
   $('cards-view').hidden = next !== 'cards';
@@ -611,6 +624,7 @@ function setView(next: 'cards' | 'episodes' | 'sprint' | 'lessons') {
   if (next === 'lessons') paintLessons();
   if (next === 'episodes') episodesCtrl?.open();
   if (next === 'sprint') sprintCtrl?.open();
+  if (!opts.skipUrl) syncUrl(push);
 }
 
 function openDrawer(tag: GrammarTagId) {
@@ -640,7 +654,7 @@ function practiceGrammar(tag: GrammarTagId, len: 'short' | '') {
     levels: [...LEVELS],
     types: TYPES.filter(t => t !== 'fragment'),
   };
-  setView('cards');
+  setView('cards', { push: true, skipUrl: true });
   filtersChanged();
 }
 
@@ -750,8 +764,8 @@ async function refreshMeta() {
 function handleLessonAction(e: Event) {
   const t = e.target as HTMLElement;
   const cardBtn = t.closest<HTMLElement>('[data-lesson-card]');
-  if (cardBtn && isGrammarTag(cardBtn.dataset.lessonCard)) { openLessonPage = cardBtn.dataset.lessonCard; paintLessons(); return; }
-  if (t.closest('[data-back-lessons]')) { openLessonPage = null; paintLessons(); return; }
+  if (cardBtn && isGrammarTag(cardBtn.dataset.lessonCard)) { openLessonPage = cardBtn.dataset.lessonCard; syncUrl(true); paintLessons(); return; }
+  if (t.closest('[data-back-lessons]')) { openLessonPage = null; syncUrl(true); paintLessons(); return; }
   if (t.closest('[data-close-drawer]')) { closeDrawer(); return; }
   const prac = t.closest<HTMLElement>('[data-practice-tag]');
   if (prac && isGrammarTag(prac.dataset.practiceTag)) { practiceGrammar(prac.dataset.practiceTag, prac.dataset.practiceLen === 'short' ? 'short' : ''); return; }
@@ -785,6 +799,7 @@ function start() {
     },
     onOpenLesson: openDrawer,
     onToggleLemma: toggleLemma,
+    onStateChange: (_ep, _gloss, push) => syncUrl(push),
     knownSet,
   });
 
@@ -886,8 +901,49 @@ function start() {
     }
   });
 
-  paintFilters();
-  void load(true);
+  function applyFromUrl(initial: boolean) {
+    const u = parseUrlState(window.location.search, DEFAULTS, { filters, xray: xrayOn });
+    const prevKey = JSON.stringify(filters);
+    const prevPrep = prepEp;
+    filters = u.filters;
+    xrayOn = u.xray;
+    openLessonPage = u.lesson;
+    prepEp = u.prepEp;
+    paintFilters();
+
+    if (u.view === 'cards') {
+      setView('cards', { skipUrl: true });
+      if (prepEp != null) {
+        if (initial || prevPrep !== prepEp) void startPrep(prepEp, false);
+      } else if (initial || prevKey !== JSON.stringify(filters) || prevPrep != null) {
+        void load(true);
+      } else {
+        render(false);
+      }
+    } else if (u.view === 'episodes') {
+      setView('episodes', { skipUrl: true });
+      episodesCtrl.applyState(u.readerEp, u.readerGloss);
+    } else if (u.view === 'lessons') {
+      setView('lessons', { skipUrl: true });
+      paintLessons();
+    } else {
+      setView('sprint', { skipUrl: true });
+    }
+  }
+
+  window.addEventListener('popstate', () => {
+    if (drawerTag) closeDrawer();
+    if (document.body.classList.contains('filters-open')) open(false);
+    applyFromUrl(false);
+  });
+
+  if (hasUrlAppParams(window.location.search)) {
+    applyFromUrl(true);
+  } else {
+    paintFilters();
+    syncUrl(false);
+    void load(true);
+  }
   void refreshMeta();
   void flush();
 }
