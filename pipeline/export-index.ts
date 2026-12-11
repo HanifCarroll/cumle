@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import type { BreakdownEntry } from '../src/grammar';
 import { isLowQualityCard } from '../src/card-quality';
 import { extractLemmas } from '../src/vocab';
+import { applyAlignedOcc, loadAlignedOverrides } from './export-aligned';
 
 type RawSentence = {
   id: number;
@@ -76,6 +77,7 @@ export function exportIndex({ data = 'data', apply = false, local = false }: { d
   const sentenceLemmas = new Map<number, string[]>();
   const epLineSet = new Set<string>();
   const epLineVals: string[] = [];
+  const { overrides } = loadAlignedOverrides(data);
 
   for (const s of sentences) {
     if (!uploadedIds.has(s.id)) continue;
@@ -93,7 +95,8 @@ export function exportIndex({ data = 'data', apply = false, local = false }: { d
         for (const l of lemmas) docCount.set(l, (docCount.get(l) ?? 0) + 1);
       }
     }
-    for (const [ep, startMs, endMs] of s.occ) {
+    const { occ } = applyAlignedOcc(s.id, s.occ, overrides);
+    for (const [ep, startMs, endMs] of occ) {
       const k = `${ep}:${startMs}:${s.id}`;
       if (epLineSet.has(k)) continue;
       epLineSet.add(k);
