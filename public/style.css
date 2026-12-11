@@ -28,7 +28,7 @@ button { cursor:pointer; border:0; background:none; padding:0; -webkit-tap-highl
 .link:hover { color:var(--fg); }
 
 .layout { flex:1; display:flex; flex-direction:column; min-height:0; }
-.layout[hidden], .episodes-view[hidden], .sprint-view[hidden], .lessons-view[hidden], .grammar-bar[hidden] { display:none !important; }
+.layout[hidden], .episodes-view[hidden], .sprint-view[hidden], .lessons-view[hidden], .grammar-bar[hidden], .active-chips[hidden] { display:none !important; }
 main { flex:1; display:flex; flex-direction:column; padding:.25rem .75rem calc(env(safe-area-inset-bottom) + .75rem); }
 
 .grammar-bar { display:flex; align-items:center; flex-wrap:wrap; gap:.4rem .6rem; background:var(--surface); border:1px solid var(--line); border-radius:.85rem; padding:.55rem .85rem; margin-bottom:.65rem; font-size:.88rem; }
@@ -100,6 +100,8 @@ fieldset { border:0; padding:0; min-width:0; }
 legend, .field { display:block; padding:0; color:var(--muted); font-size:.72rem; font-weight:600; letter-spacing:.07em; text-transform:uppercase; margin-bottom:.4rem; }
 .field { margin-bottom:-.5rem; }
 .pills { display:grid; gap:.35rem; }
+.cols-6 { grid-template-columns:repeat(6, 1fr); }
+.cols-4 { grid-template-columns:repeat(4, 1fr); }
 .cols-3 { grid-template-columns:repeat(3, 1fr); }
 .cols-2 { grid-template-columns:repeat(2, 1fr); }
 .pill { position:relative; display:block; }
@@ -163,34 +165,53 @@ select { padding-right:2rem; text-overflow:ellipsis;
 @keyframes rise { from { opacity:0; transform:translateY(4px); } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation:none !important; transition:none !important; } }
 
+/* Option 1: Slide-over filter drawer + compact pills + removable active chips */
+.filters-btn { border:1px solid var(--line); min-height:36px; padding:.35rem .8rem; font-size:.86rem; transition:border-color .12s, color .12s, background .12s; }
+.filters-btn.has-active, .filters-btn[aria-expanded="true"] { border-color:rgba(229,172,121,.45); background:var(--accent-bg); color:var(--accent); font-weight:600; }
+.close-x { min-height:34px; padding:.2rem .65rem; font-size:1.15rem; line-height:1; }
+
+.cols-6 .pill span, .cols-4 .pill span { justify-content:center; min-height:34px; padding:.32rem .25rem; font-size:.84rem; text-align:center; }
+
+.more-filters { border-top:1px solid var(--line); padding-top:.75rem; }
+.more-filters summary { cursor:pointer; list-style:none; display:flex; align-items:center; gap:.4rem; color:var(--soft); font-size:.84rem; font-weight:600; user-select:none; }
+.more-filters summary::-webkit-details-marker { display:none; }
+.more-filters summary::before { content:'▸'; color:var(--muted); font-size:.8rem; transition:transform .14s; }
+.more-filters[open] summary::before { transform:rotate(90deg); }
+.more-sub { font-weight:400; color:var(--muted); font-size:.76rem; }
+.more-body { display:grid; gap:.85rem; margin-top:.75rem; }
+.more-body .field { margin-bottom:.35rem; }
+
+.active-chips { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; margin-bottom:.7rem; }
+.filter-chip { display:inline-flex; align-items:center; gap:.32rem; background:var(--surface); border:1px solid var(--line); border-radius:999px; padding:.22rem .62rem; font-size:.8rem; color:var(--soft); transition:border-color .12s, color .12s; }
+.filter-chip:hover { border-color:var(--muted); color:var(--fg); }
+.filter-chip.accent { background:var(--accent-bg); border-color:rgba(229,172,121,.4); color:var(--accent); font-weight:500; }
+.filter-chip .x { opacity:.75; font-size:.9rem; line-height:1; }
+.active-chips .link { font-size:.8rem; padding:.2rem .35rem; }
+
 @media (min-width: 600px) {
   main { padding-inline:1.5rem; align-items:center; }
-  .grammar-bar, .card { width:100%; max-width:44rem; }
-  .grammar-bar { margin-top:clamp(.5rem, 5dvh, 4rem); }
-  .card { flex:0 1 auto; min-height:min(34rem, 72dvh); margin-top:clamp(.5rem, 7dvh, 6rem); padding:1.6rem 1.9rem 1.7rem; }
-  .grammar-bar + .card { margin-top:0; }
-  .tr { font-size:2.3rem; line-height:1.35; margin-top:2rem; }
+  .grammar-bar, .active-chips, .card { width:100%; max-width:44rem; }
+  .grammar-bar { margin-top:clamp(.5rem, 3.5dvh, 2.5rem); }
+  .active-chips { margin-top:clamp(.5rem, 4dvh, 3rem); }
+  .card { flex:0 1 auto; min-height:min(33rem, 70dvh); margin-top:clamp(.5rem, 5dvh, 4rem); padding:1.6rem 1.9rem 1.7rem; }
+  .grammar-bar + .card, .active-chips + .card, .grammar-bar + .active-chips { margin-top:0; }
+  .tr { font-size:2.3rem; line-height:1.35; margin-top:1.8rem; }
   .tr.long { font-size:1.7rem; }
   .tr.longer { font-size:1.3rem; }
   .english { font-size:1.4rem; }
   .literal { font-size:1.1rem; }
-  .filters { left:50%; right:auto; width:26rem; margin-left:-13rem; }
+  .filters { left:0; right:auto; top:0; bottom:0; width:min(22.5rem, 90vw); max-height:none; border-top:0; border-right:1px solid var(--line); border-radius:0 1rem 1rem 0;
+    padding:1.15rem 1.2rem 1.5rem; transform:translateX(-100%); align-content:start; }
   .lesson-drawer { left:auto; top:0; bottom:0; width:min(31rem, 92vw); max-height:none; border-top:0; border-left:1px solid var(--line); border-radius:1.1rem 0 0 1.1rem; transform:translateX(100%); }
 }
 @media (hover: hover) and (pointer: fine) {
-  .keys { display:flex; flex-wrap:wrap; justify-content:center; gap:.4rem 1.2rem; white-space:nowrap; margin:.9rem 0 0; color:var(--muted); font-size:.78rem; }
+  .keys { display:flex; flex-wrap:wrap; justify-content:center; gap:.4rem 1.1rem; white-space:nowrap; margin:.9rem 0 0; color:var(--muted); font-size:.78rem; }
 }
 @media (min-width: 1000px) {
-  .top { width:100%; max-width:68rem; margin:0 auto; padding:1rem 2rem 0; }
-  #filters-toggle, #filters-done, .layout.filters-only .backdrop { display:none; }
-  .layout { flex-direction:row; justify-content:center; align-items:flex-start; gap:2.5rem; padding:0 2rem; }
-  .filters { position:sticky; top:1rem; left:auto; right:auto; bottom:auto; z-index:auto; width:17.5rem; flex:none; margin:clamp(.5rem, 7dvh, 6rem) 0 0; max-height:none; overflow:visible; transform:none; visibility:visible; transition:none;
-    background:none; border:0; border-radius:0; padding:0; }
-  main { flex:0 1 44rem; padding:0 0 2rem; min-width:0; }
+  .top { width:100%; max-width:64rem; margin:0 auto; padding:1rem 2rem 0; }
+  .layout { padding:0 2rem; }
+  main { flex:1; padding:0 0 2.5rem; min-width:0; }
   .lessons-view { padding:1.5rem 2rem 3rem; }
-}
-@media (min-width: 1000px) {
-  .drawer-open .backdrop { display:block; }
 }
 
 /* UX v2: Media frame, Ending X-Ray, i+1 badges, Know-word button */
