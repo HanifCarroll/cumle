@@ -5,7 +5,7 @@
 import { Database } from 'bun:sqlite';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { isLowQualityCard, lowQualityReason } from '../src/card-quality';
+import { lowQualityReason } from '../src/card-quality';
 import { detectGrammarTags, GRAMMAR_TAG_IDS, type BreakdownEntry } from '../src/grammar';
 import type { Sentence } from './plan';
 import { lit } from './sql';
@@ -22,9 +22,21 @@ const wrangler: D1Exec = args => {
   return { exitCode: p.exitCode, out: `${p.stdout.toString()}\n${p.stderr.toString()}` };
 };
 
-const CHUNK_IDS = 1_500;
-const STMT_IDS = 300;
-const TABLES = ['sentences', 'reviews', 'sentence_tags', 'sentence_vocab', 'episode_lines'] as const;
+// Keep each PK chunk small so sentences_after_delete triggers stay well under D1's per-file CPU limit.
+const CHUNK_IDS = 300;
+const STMT_IDS = 100;
+const PK_TABLES = ['sentences', 'reviews', 'sentence_vocab'] as const;
+
+function tempPruneSql(ids: number[], table: 'sentence_tags' | 'episode_lines'): string {
+  const stmts: string[] = ['CREATE TEMP TABLE _prune(id INTEGER PRIMARY KEY);'];
+  for (let i = 0; i < ids.length; i += 500) {
+    const vals = ids.slice(i, i + 500).map(id => `(${id})`).join(',');
+    stmts.push(`INSERT INTO _prune (id) VALUES ${vals};`);
+  }
+  stmts.push(`DELETE FROM ${table} WHERE id IN (SELECT id FROM _prune);`);
+  stmts.push('DROP TABLE _prune;');
+  return stmts.join('\n') + '\n';
+}
 
 export function buildPruneSql(opts: { data?: string; log?: (s: string) => void } = {}) {
   const { data = 'data', log = console.log } = opts;
@@ -102,19 +114,29 @@ export function buildPruneSql(opts: { data?: string; log?: (s: string) => void }
     const stmts: string[] = [];
     for (let j = 0; j < chunk.length; j += STMT_IDS) {
       const idList = chunk.slice(j, j + STMT_IDS).join(',');
-      for (const table of TABLES) {
+      for (const table of PK_TABLES) {
         stmts.push(`DELETE FROM ${table} WHERE id IN (${idList});`);
       }
-    }
-    if (i + CHUNK_IDS >= prunedIds.length) {
-      stmts.push('DELETE FROM card_counts WHERE n <= 0;');
-      const vals = Object.entries(metaUpdates).map(([k, v]) => `(${lit(k)}, ${lit(JSON.stringify(v))})`).join(', ');
-      stmts.push(`INSERT OR REPLACE INTO meta (key, value) VALUES ${vals};`);
     }
     const file = join(outDir, `prune-${String(files.length).padStart(3, '0')}.sql`);
     writeFileSync(file, stmts.join('\n') + '\n');
     files.push(file);
   }
+
+  if (prunedIds.length) {
+    const tagsFile = join(outDir, `prune-${String(files.length).padStart(3, '0')}-tags.sql`);
+    writeFileSync(tagsFile, tempPruneSql(prunedIds, 'sentence_tags'));
+    files.push(tagsFile);
+
+    const linesFile = join(outDir, `prune-${String(files.length).padStart(3, '0')}-lines.sql`);
+    writeFileSync(linesFile, tempPruneSql(prunedIds, 'episode_lines'));
+    files.push(linesFile);
+  }
+
+  const metaFile = join(outDir, `prune-${String(files.length).padStart(3, '0')}-meta.sql`);
+  const vals = Object.entries(metaUpdates).map(([k, v]) => `(${lit(k)}, ${lit(JSON.stringify(v))})`).join(', ');
+  writeFileSync(metaFile, `DELETE FROM card_counts WHERE n <= 0;\nINSERT OR REPLACE INTO meta (key, value) VALUES ${vals};\n`);
+  files.push(metaFile);
 
   log(`flagged ${prunedIds.length} low-quality cards (${keptTotal} kept); wrote ${files.length} SQL chunks`);
   log(`reasons: ${JSON.stringify(reasonCounts)}`);
@@ -128,7 +150,7 @@ export function pruneLowQuality(opts: { data: string; apply: boolean; d1?: D1Exe
 
   for (let i = 0; i < files.length; i++) {
     const f = files[i];
-    if (i > 0) Bun.sleepSync(2000);
+    if (i > 0) Bun.sleepSync(800);
     let r = d1(['--yes', '--file', f]);
     for (let attempt = 1; attempt <= 3 && r.exitCode !== 0 && /long-running import|SQLITE_BUSY/i.test(r.out); attempt++) {
       log(`chunk ${i + 1}/${files.length} busy (retry ${attempt}/3)`);
