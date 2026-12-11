@@ -3,6 +3,8 @@ import { Miniflare } from 'miniflare';
 import { readdirSync, readFileSync } from 'node:fs';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import app from '../src/index';
+import { parseMp4AudioIndex } from '../src/mp4-clip';
+import { buildSyntheticM4a } from './mp4-clip.test';
 import { updateBreakdown, upsertSentences } from '../pipeline/sql';
 
 // Synthetic sentences only.
@@ -371,6 +373,32 @@ describe('media R2 range streaming and Access enforcement', () => {
     expect(sheet.headers.get('Cache-Control')).toContain('immutable');
     expect((await call('/media/sheet/3/0')).status).toBe(400);
     expect((await call('/media/sheet/3/2')).status).toBe(404);
+  });
+
+  it('slices standalone faststart .m4a clips from R2 via /media/clip/:ep', async () => {
+    const { full } = buildSyntheticM4a(180);
+    await media.put('audio/ep003.m4a', full, { httpMetadata: { contentType: 'audio/mp4' } });
+
+    const unauth = await call('/media/clip/3?s=1000&e=3000', {}, { DB: db, ASSETS: assets, MEDIA: media }, 'https://cumle.hanifcarroll.com');
+    expect(unauth.status).toBe(403);
+
+    const clipRes = await call('/media/clip/3?s=1000&e=3000');
+    expect(clipRes.status).toBe(200);
+    expect(clipRes.headers.get('Content-Type')).toBe('audio/mp4');
+    expect(clipRes.headers.get('Accept-Ranges')).toBe('bytes');
+    expect(clipRes.headers.get('Cache-Control')).toContain('immutable');
+    const clipBytes = new Uint8Array(await clipRes.arrayBuffer());
+    expect(clipBytes.byteLength).toBeLessThan(full.byteLength);
+    expect(parseMp4AudioIndex(clipBytes).frameSizes.length).toBeGreaterThan(20);
+
+    const probe = await call('/media/clip/3?s=1000&e=3000', { headers: { Range: 'bytes=0-1' } });
+    expect(probe.status).toBe(206);
+    expect(probe.headers.get('Content-Range')).toBe(`bytes 0-1/${clipBytes.byteLength}`);
+    expect(new Uint8Array(await probe.arrayBuffer())).toEqual(clipBytes.slice(0, 2));
+
+    expect((await call('/media/clip/3?s=1000&e=3000', { method: 'HEAD' })).status).toBe(200);
+    expect((await call('/media/clip/3?s=5000&e=1000')).status).toBe(400);
+    expect((await call('/media/clip/99?s=1000&e=3000')).status).toBe(404);
   });
 });
 

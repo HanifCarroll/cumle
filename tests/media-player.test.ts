@@ -1,58 +1,25 @@
 import { describe, expect, it } from 'bun:test';
-import { createClipPlayer, type AudioLike } from '../src/media-player';
+import { clipUrl, createClipPlayer, type AudioLike } from '../src/media-player';
 
 type ListenerEntry = { fn: () => void; once: boolean };
 
 class MockAudio implements AudioLike {
   preload = '';
-  private _src = '';
-  private _muted = false;
+  src = '';
+  muted = false;
   paused = true;
   seeking = false;
-  readyState = 0;
-  private _currentTime = 0;
+  readyState = 4;
+  currentTime = 0;
   playbackRate = 1;
   error: unknown = null;
-  seekable = { length: 1 };
   attributes: Record<string, string> = {};
 
   playCalls = 0;
-  playSnapshots: Array<{ call: number; muted: boolean; currentTime: number; src: string }> = [];
-  unmuteSnapshots: Array<{ currentTime: number; playbackRate: number }> = [];
-
-  onPlay?: (el: MockAudio, callNumber: number) => Promise<void> | void;
-  onSetCurrentTime?: (el: MockAudio, target: number) => void;
+  srcHistory: string[] = [];
+  onPlay?: (el: MockAudio) => Promise<void> | void;
 
   private listeners = new Map<string, ListenerEntry[]>();
-
-  get src() { return this._src; }
-  set src(v: string) {
-    this._src = v;
-    this.readyState = 0;
-    this._currentTime = 0;
-  }
-
-  get muted() { return this._muted; }
-  set muted(v: boolean) {
-    if (this._muted && !v && !this.paused) {
-      this.unmuteSnapshots.push({ currentTime: this._currentTime, playbackRate: this.playbackRate });
-    }
-    this._muted = v;
-  }
-
-  get currentTime() { return this._currentTime; }
-  set currentTime(v: number) {
-    if (this.onSetCurrentTime) {
-      this.onSetCurrentTime(this, v);
-      return;
-    }
-    this._currentTime = v;
-    queueMicrotask(() => this.emit('seeked'));
-  }
-
-  setRawCurrentTime(v: number) {
-    this._currentTime = v;
-  }
 
   setAttribute(name: string, value: string) {
     this.attributes[name] = value;
@@ -80,14 +47,9 @@ class MockAudio implements AudioLike {
 
   async play() {
     this.playCalls++;
+    this.srcHistory.push(this.src);
     this.paused = false;
-    this.playSnapshots.push({
-      call: this.playCalls,
-      muted: this._muted,
-      currentTime: this._currentTime,
-      src: this._src,
-    });
-    if (this.onPlay) await this.onPlay(this, this.playCalls);
+    if (this.onPlay) await this.onPlay(this);
   }
 
   pause() {
@@ -96,122 +58,88 @@ class MockAudio implements AudioLike {
 }
 
 describe('createClipPlayer', () => {
-  it('unlocks synchronously inside play(), stays muted at 0:00, seeks to startSec, and unmutes only at target', async () => {
+  it('calls play() synchronously on standalone /media/clip URL with muted=false', async () => {
     const mock = new MockAudio();
-    mock.onPlay = (el, call) => {
-      if (call === 1) {
-        // Simulate iOS WebKit ignoring #t= fragment and starting at 0:00 after load.
-        el.readyState = 4;
-        el.setRawCurrentTime(0);
-      }
-    };
-
     const states: Array<string | null> = [];
     const player = createClipPlayer(id => states.push(id), {
       createAudio: () => mock,
       isIOS: () => true,
     });
 
-    const p = player.play('clip-1', 35, 3_525_150, 3_528_000, 1);
-    // Must invoke play() synchronously in the tap gesture before awaiting anything.
+    const p = player.play('clip-1', 23, 4_356_500, 4_358_940, 1);
     expect(mock.playCalls).toBe(1);
-    expect(mock.muted).toBe(true);
+    expect(mock.muted).toBe(false);
     expect(mock.attributes.playsinline).toBe('');
-    expect(mock.src).toContain('/media/audio/35#t=3525.');
+    expect(mock.src).toBe('/media/clip/23?s=4356500&e=4358940');
 
     await p;
-
-    expect(mock.playSnapshots.every(s => s.muted === true)).toBe(true);
-    expect(mock.unmuteSnapshots).toEqual([{ currentTime: 3525, playbackRate: 1 }]);
-    expect(mock.muted).toBe(false);
-    expect(mock.currentTime).toBeCloseTo(3525, 1);
     expect(player.state()).toEqual({ id: 'clip-1', status: 'playing' });
-    player.stop();
-  });
 
-  it('recovers while still muted if iOS resets currentTime to 0 on post-seek play()', async () => {
-    const mock = new MockAudio();
-    mock.onPlay = (el, call) => {
-      el.readyState = 4;
-      if (call === 1) {
-        el.setRawCurrentTime(0);
-      } else if (call === 2) {
-        // Simulate iOS WebKit resetting currentTime back to 0 when post-seek play() starts.
-        el.setRawCurrentTime(0);
-      }
-    };
-
-    const player = createClipPlayer(() => {}, {
-      createAudio: () => mock,
-      isIOS: () => true,
-    });
-
-    await player.play('clip-2', 17, 1_200_150, 1_203_000, 0.8);
-
-    expect(mock.unmuteSnapshots).toHaveLength(1);
-    expect(mock.unmuteSnapshots[0].currentTime).toBeCloseTo(1200, 1);
-    expect(mock.unmuteSnapshots[0].playbackRate).toBe(0.8);
-    expect(mock.muted).toBe(false);
-    player.stop();
-  });
-
-  it('stops cleanly and never unmutes at 0:00 when seeking stays clamped at zero', async () => {
-    const mock = new MockAudio();
-    mock.onPlay = el => {
-      el.readyState = 4;
-      el.setRawCurrentTime(0);
-    };
-    mock.onSetCurrentTime = el => {
-      el.setRawCurrentTime(0);
-      queueMicrotask(() => el.emit('seeked'));
-    };
-
-    const player = createClipPlayer(() => {}, {
-      createAudio: () => mock,
-      isIOS: () => true,
-    });
-
-    await player.play('clip-stuck', 1, 1_200_150, 1_203_000, 1);
-
-    expect(mock.unmuteSnapshots).toEqual([]);
+    mock.emit('ended');
     expect(player.state()).toEqual({ id: null, status: null });
-    expect(mock.paused).toBe(true);
   });
 
-  it('skips warm() on iOS WebKit', () => {
-    let created = 0;
+  it('enforces 0.8x playbackRate before and after playing event', async () => {
+    const mock = new MockAudio();
+    mock.onPlay = el => {
+      // Simulate iOS resetting playbackRate back to 1 right before emitting playing.
+      el.playbackRate = 1;
+      el.emit('playing');
+    };
+
     const player = createClipPlayer(() => {}, {
-      createAudio: () => {
-        created++;
-        return new MockAudio();
-      },
+      createAudio: () => mock,
       isIOS: () => true,
     });
 
-    player.warm(35, 3_525_000);
-    expect(created).toBe(0);
+    await player.play('clip-slow', 23, 100_150, 102_000, 0.8);
+    expect(mock.playbackRate).toBe(0.8);
+    expect(player.state()).toEqual({ id: 'clip-slow', status: 'playing' });
+    player.stop();
   });
 
-  it('applies 0.8x speed on desktop and stops at endSec on timeupdate', async () => {
+  it('reuses loaded clip URL on replay / speed toggle and resets currentTime to 0', async () => {
     const mock = new MockAudio();
-    mock.readyState = 4;
-    mock.onPlay = el => {
-      el.readyState = 4;
-    };
-
     const player = createClipPlayer(() => {}, {
       createAudio: () => mock,
       isIOS: () => false,
     });
 
-    await player.play('clip-slow', 23, 100_150, 102_000, 0.8);
-    expect(mock.playbackRate).toBe(0.8);
-    expect(mock.muted).toBe(false);
-    expect(player.state()).toEqual({ id: 'clip-slow', status: 'playing' });
+    await player.play('c-fast', 17, 10_000, 12_500, 1);
+    mock.currentTime = 2.1;
+    await player.play('c-slow', 17, 10_000, 12_500, 0.8);
 
-    mock.setRawCurrentTime(102.5);
-    mock.emit('timeupdate');
+    expect(mock.playCalls).toBe(2);
+    expect(mock.srcHistory).toEqual([
+      clipUrl(17, 10_000, 12_500),
+      clipUrl(17, 10_000, 12_500),
+    ]);
+    expect(mock.currentTime).toBe(0);
+    expect(mock.playbackRate).toBe(0.8);
+
+    // Tapping the active clip stops playback.
+    await player.play('c-slow', 17, 10_000, 12_500, 0.8);
     expect(player.state()).toEqual({ id: null, status: null });
     expect(mock.paused).toBe(true);
+  });
+
+  it('skips warm() on iOS WebKit and prefetches clip URL on desktop', () => {
+    const fetched: string[] = [];
+    const iosPlayer = createClipPlayer(() => {}, {
+      createAudio: () => new MockAudio(),
+      isIOS: () => true,
+      fetcher: async url => { fetched.push(url); },
+    });
+    iosPlayer.warm(23, 4_356_500, 4_358_940);
+    expect(fetched).toEqual([]);
+
+    const desktopPlayer = createClipPlayer(() => {}, {
+      createAudio: () => new MockAudio(),
+      isIOS: () => false,
+      fetcher: async url => { fetched.push(url); },
+    });
+    desktopPlayer.warm(23, 4_356_500, 4_358_940);
+    desktopPlayer.warm(23, 4_356_500, 4_358_940);
+    expect(fetched).toEqual(['/media/clip/23?s=4356500&e=4358940']);
   });
 });

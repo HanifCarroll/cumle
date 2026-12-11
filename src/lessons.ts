@@ -15,6 +15,109 @@ export type Lesson = {
 };
 
 export const LESSONS: Record<GrammarTagId, Lesson> = {
+  'not-me': {
+    tag: 'not-me',
+    title: 'Making a verb negative: -me / -ma / -mez / -maz',
+    ending: '-me / -ma / -mez / -maz',
+    summary: 'Turns a verb negative ("not", "don’t", "didn’t", or "won’t").',
+    rule: [
+      'Slip -me or -ma right after the verb stem to say "not": gitmedim (I didn’t go), bilmiyorum (I don’t know), yapmayın (don’t do it). Before -yor, the vowel narrows to -mı / -mi / -mu / -mü.',
+      'In the general tense ("won’t / doesn’t / never"), negative verbs use -mez or -maz for he, she, it, or they (olmaz = won’t happen, yapmaz = he won’t do it), and -mem / -mam for "I" (bilmem = I don’t know).',
+    ],
+    watchFor: [
+      'Compare plain "won’t / not" (-me / -mez / -maz) with "can’t" (-eme / -emez / -amaz): yapmaz means "he won’t do it", while yapamaz has one extra vowel before m and means "he can’t do it".',
+    ],
+    table: {
+      headers: ['Positive', 'Plain negative', '"Can’t"'],
+      rows: [
+        ['yapar (does)', 'yapmaz (won’t do)', 'yapamaz (can’t do)'],
+        ['olur (happens)', 'olmaz (won’t do)', 'olamaz (can’t be)'],
+        ['gidiyorum (I’m going)', 'gitmiyorum (I’m not going)', 'gidemiyorum (I can’t go)'],
+      ],
+    },
+    examples: [
+      { tr: 'Olmaz olmaz, bunu yapmaz, yapamaz.', mark: 'yapmaz', en: 'No, no. He won’t do this. He can’t.', why: 'yap + -maz is plain negative ("won’t do it"), while yap + -a + -maz adds ability ("can’t do it").' },
+      { tr: 'Hiçbir yere gitmedim.', mark: 'gitmedim', en: 'I didn’t go anywhere.', why: 'git- + -me + -di + -m puts "not" straight before the past ending.' },
+      { tr: 'Ben böyle bir şey istemem.', mark: 'istemem', en: 'I don’t want anything like that.', why: 'iste- + -me + -m marks "I won’t / don’t want".' },
+    ],
+  },
+
+  'present-iyor': {
+    tag: 'present-iyor',
+    title: 'Happening now or usually: -iyor / -ıyor',
+    ending: '-iyor / -ıyor / -uyor / -üyor',
+    summary: 'Shows an action happening right now, or something someone does regularly.',
+    rule: [
+      'Spot -iyor, -ıyor, -uyor, or -üyor near the middle of a verb to read present continuous ("is doing") or everyday habits ("usually does").',
+      'The person ending follows right after it: geliyorum (I am coming), biliyorsun (you know), bekliyorlar (they are waiting).',
+    ],
+    watchFor: [
+      'Stems ending in -e or -a swap that vowel when -yor attaches: bekle- becomes bekliyor ("waiting"), söyle- becomes söylüyor ("saying").',
+    ],
+    examples: [
+      { tr: 'Şimdi eve gidiyorum.', mark: 'gidiyorum', en: 'I’m going home right now.', why: 'git- + -iyor + -um marks "I am going" (t softens to d before a vowel).' },
+      { tr: 'Sen ne diyorsun?', mark: 'diyorsun', en: 'What are you saying?', why: 'de- + -yor + -sun means "you are saying".' },
+      { tr: 'Seni burada bekliyor.', mark: 'bekliyor', en: 'He is waiting for you here.', why: 'bekle- + -iyor with no extra person ending means "he / she is waiting".' },
+    ],
+  },
+
+  'past-di': {
+    tag: 'past-di',
+    title: 'Finished past events: -di / -dı / -ti / -tı',
+    ending: '-di / -dı / -ti / -tı',
+    summary: 'Marks a completed past event that the speaker directly knows happened.',
+    rule: [
+      'Look for -di, -dı, -du, -dü (or -ti, -tı, -tu, -tü after voiceless consonants like t, k, p, s, ş) to spot a completed past action: geldi (came), bitti (finished), unuttu (forgot).',
+      'Person endings attach cleanly on the end: -m (I), -n (you), nothing (he/she/it), -k (we), -niz (you all), -ler (they).',
+    ],
+    watchFor: [
+      'Do not confuse geldik ("we came", ending in -k) with geldiği ("that he came", which has -dik + possessive). Context tells them apart right away.',
+    ],
+    examples: [
+      { tr: 'Sonunda eve geldik.', mark: 'geldik', en: 'We finally came home.', why: 'gel- + -di + -k means "we came".' },
+      { tr: 'Anahtarları masada bıraktım.', mark: 'bıraktım', en: 'I left the keys on the table.', why: 'bırak- + -tı + -m uses t after k and means "I left".' },
+      { tr: 'Dün bütün gün yağmur yağdı.', mark: 'yağdı', en: 'It rained all day yesterday.', why: 'yağ- + -dı marks a finished past event.' },
+    ],
+  },
+
+  'future-ecek': {
+    tag: 'future-ecek',
+    title: 'Future plans and predictions: -ecek / -acak',
+    ending: '-ecek / -acak',
+    summary: 'Means "will…" or "going to…".',
+    rule: [
+      'Look for -ecek or -acak on a verb to spot future tense ("will"): gelecek (will come), olacak (will happen). After a vowel, Turkish slips in a y: söyleyeceğim (I will say).',
+      'When a vowel ending follows (-im for "I", -iz for "we"), the final k softens to ğ: yapacağım ("I will do it"), göreceğiz ("we will see").',
+    ],
+    watchFor: [
+      'In fast speech, -acağım and -eceğim often sound like "yapıcam" or "gelicem", while the subtitles keep the full spelling.',
+    ],
+    examples: [
+      { tr: 'Yarın yine geleceğim.', mark: 'geleceğim', en: 'I’ll come again tomorrow.', why: 'gel- + -ecek + -im marks "I will come" (k softens to ğ).' },
+      { tr: 'Bakalım ne olacak.', mark: 'olacak', en: 'Let’s see what will happen.', why: 'ol- + -acak means "will happen".' },
+      { tr: 'Sana her şeyi anlatacağız.', mark: 'anlatacağız', en: 'We will tell you everything.', why: 'anlat- + -acak + -ız means "we will tell".' },
+    ],
+  },
+
+  'question-mi': {
+    tag: 'question-mi',
+    title: 'Yes/no questions: mi / mı / mu / mü',
+    ending: 'mi / mı / mu / mü',
+    summary: 'Turns a statement into a yes/no question right after the word you are asking about.',
+    rule: [
+      'Unlike English, Turkish keeps word order intact and places a separate question word (mi, mı, mu, or mü) right after the part being questioned: Geliyor musun? ("Are you coming?"), Burası mı? ("Here?").',
+      'Person endings attach to the question word itself rather than the verb: misin ("are you"), miyim ("am I"), misiniz ("are you all").',
+    ],
+    watchFor: [
+      'Put mi after a noun or adjective to ask specifically about that word: Sen mi geldin? asks "Was it YOU who came?" rather than "Did you come?".',
+    ],
+    examples: [
+      { tr: 'Beni duyabiliyor musun?', mark: 'musun', en: 'Can you hear me?', why: 'mu + -sun turns "you can hear me" into a direct yes/no question.' },
+      { tr: 'Kahve ister misiniz?', mark: 'misiniz', en: 'Would you like coffee?', why: 'mi + -siniz asks politely ("would you all like…").' },
+      { tr: 'Sen ciddi misin?', mark: 'misin', en: 'Are you serious?', why: 'mi + -sin attaches straight after the adjective "serious".' },
+    ],
+  },
+
   'object-i': {
     tag: 'object-i',
     title: 'Who gets acted on: -i / -ı / -u / -ü',

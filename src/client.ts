@@ -43,7 +43,7 @@ type Filters = FilterState;
 const LEVELS = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
 const TYPES = ['statement', 'question', 'imperative', 'exclamation', 'interjection', 'fragment'];
 const LENS: [string, string, string][] = [['', 'Any', ''], ['short', '1–4', ''], ['medium', '5–9', ''], ['long', '10+', '']];
-const GROUPS: readonly GrammarGroup[] = ['Noun endings', 'Verbs, wants, and ability', 'Connecting clauses'];
+const GROUPS: readonly GrammarGroup[] = ['Core tenses and questions', 'Noun endings', 'Verbs, wants, and ability', 'Connecting clauses'];
 const DEFAULTS: Filters = { levels: ['A1', 'A2'], types: TYPES.filter(t => t !== 'fragment'), ep: '', len: '', tag: '', watchedOnly: false, watchedMax: 63, sort: 'smart', autoplay: false };
 const FILTERS_KEY = 'cumle.filters', META_KEY = 'cumle.meta', STUDIED_KEY = 'cumle.studied', XRAY_KEY = 'cumle.xray';
 const BATCH = 20, LOW_WATER = 6, DEBOUNCE_MS = 150;
@@ -539,7 +539,7 @@ function render(entering: boolean, justRevealed = false) {
 
   if (entering && mediaOcc) {
     if (filters.autoplay) void player.play(`card-${c.id}-${ep}-${start}`, ep, start, end, 1);
-    else player.warm(ep, start);
+    else player.warm(ep, start, end);
   }
 }
 
