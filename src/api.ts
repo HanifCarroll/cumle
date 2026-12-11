@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { handleChat } from './chat';
 import type { AppEnv } from './env';
 import { detectGrammarTags, isGrammarTag, type BreakdownEntry, type GrammarTagId } from './grammar';
 import { buildSprintQuestion, isSprintMode, SPRINT_MODES, type SprintCardInput, type SprintQuestion } from './sprint';
@@ -576,3 +577,5 @@ api.get('/sprint', async c => {
 
   return c.json({ mode: modeRaw, questions });
 });
+
+api.post('/chat', handleChat);
