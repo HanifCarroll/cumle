@@ -59,7 +59,7 @@ export function exportIndex({ data = 'data', apply = false, local = false }: { d
     }
   }
 
-  const db = new Database(join(data, 'llm.sqlite'), { readonly: true });
+  const db = new Database(join(data, 'llm.sqlite'));
   const uploadedIds = new Set((db.query('SELECT id FROM uploaded').all() as { id: number }[]).map(r => r.id));
   const breakdowns = new Map((db.query('SELECT id, words FROM breakdowns').all() as { id: number; words: string }[]).map(r => [r.id, r.words]));
 

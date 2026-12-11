@@ -104,12 +104,14 @@ function writeRemoteMeta(episodes: number[]): boolean {
 }
 
 async function putObject(key: string, filePath: string, contentType: string): Promise<void> {
-  for (let attempt = 0; attempt < 3; attempt++) {
+  let lastErr = '';
+  for (let attempt = 0; attempt < 5; attempt++) {
     const r = await runAsync(['bunx', 'wrangler', 'r2', 'object', 'put', `${BUCKET}/${key}`, '--file', filePath, '--content-type', contentType, '--remote']);
     if (r.exitCode === 0) return;
-    await new Promise(res => setTimeout(res, 1500 * (attempt + 1)));
+    lastErr = r.out.slice(-240);
+    await new Promise(res => setTimeout(res, 2500 * (attempt + 1)));
   }
-  throw new Error(`R2 upload failed for ${key}`);
+  throw new Error(`R2 upload failed for ${key}: ${lastErr}`);
 }
 
 async function processEpisode(ep: number, proPath: string | undefined, airPath: string | undefined): Promise<boolean> {
@@ -172,9 +174,9 @@ async function processEpisode(ep: number, proPath: string | undefined, airPath: 
       ...webps.map(w => ({ key: `sheets/ep${padEp}/${w}`, file: join(epDir, w), ct: 'image/webp' })),
     ];
 
-    // Upload 4 objects at a time per episode.
-    for (let i = 0; i < uploads.length; i += 4) {
-      await Promise.all(uploads.slice(i, i + 4).map(u => putObject(u.key, u.file, u.ct)));
+    // Upload 2 objects at a time per episode to keep Cloudflare API concurrency calm.
+    for (let i = 0; i < uploads.length; i += 2) {
+      await Promise.all(uploads.slice(i, i + 2).map(u => putObject(u.key, u.file, u.ct)));
     }
     log(`ep ${ep}: done (audio + ${webps.length} sheets)`);
     return true;
@@ -187,7 +189,7 @@ async function main() {
   const epIdx = process.argv.indexOf('--episodes');
   const concIdx = process.argv.indexOf('--concurrency');
   const epSpec = epIdx > 0 ? process.argv[epIdx + 1] : '62-70,1-10';
-  const concurrency = Math.max(1, Math.min(4, concIdx > 0 ? Number(process.argv[concIdx + 1]) || 3 : 3));
+  const concurrency = Math.max(1, Math.min(4, concIdx > 0 ? Number(process.argv[concIdx + 1]) || 2 : 2));
   const force = process.argv.includes('--force');
 
   const requested = parseEpisodeSpec(epSpec);
@@ -204,16 +206,24 @@ async function main() {
 
   mkdirSync(WORK_DIR, { recursive: true });
   let cursor = 0;
-  let completed = 0;
+  let metaChain = Promise.resolve();
+  const flushMeta = () => {
+    const snapshot = [...doneSet];
+    metaChain = metaChain.then(() => { writeRemoteMeta(snapshot); });
+    return metaChain;
+  };
 
   async function worker() {
     while (cursor < todo.length) {
       const ep = todo[cursor++];
-      const ok = await processEpisode(ep, proVideos.get(ep), airVideos.get(ep));
-      if (ok) {
-        doneSet.add(ep);
-        completed++;
-        if (completed % 3 === 0) writeRemoteMeta([...doneSet]);
+      try {
+        const ok = await processEpisode(ep, proVideos.get(ep), airVideos.get(ep));
+        if (ok) {
+          doneSet.add(ep);
+          await flushMeta();
+        }
+      } catch (err) {
+        log(`ep ${ep}: failed (${err instanceof Error ? err.message : String(err)})`);
       }
     }
   }
