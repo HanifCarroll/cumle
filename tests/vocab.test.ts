@@ -42,4 +42,13 @@ describe('smart i+1 scoring & ranking', () => {
     ], known, ranks, 4);
     expect(ranked.map(r => r.item)).toEqual(['gitmek-1', 'su-1', 'su-2', 'rare']);
   });
+
+  it('prefers multi-word sentences over 1-word cards for the same unknown lemma', () => {
+    const known = new Set(['ev']);
+    const ranked = rankSmartPool([
+      { id: 1, words: 1, lemmas: ['su'], item: 'one-word' },
+      { id: 2, words: 3, lemmas: ['ev', 'su'], item: 'multi-word' },
+    ], known, ranks, 2);
+    expect(ranked.map(r => r.item)).toEqual(['multi-word', 'one-word']);
+  });
 });

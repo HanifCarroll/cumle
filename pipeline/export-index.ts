@@ -4,10 +4,12 @@ import { Database } from 'bun:sqlite';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BreakdownEntry } from '../src/grammar';
+import { isLowQualityCard } from '../src/card-quality';
 import { extractLemmas } from '../src/vocab';
 
 type RawSentence = {
   id: number;
+  tr: string;
   occ: [number, number, number][];
 };
 
@@ -62,6 +64,7 @@ export function exportIndex({ data = 'data', apply = false, local = false }: { d
   const db = new Database(join(data, 'llm.sqlite'));
   const uploadedIds = new Set((db.query('SELECT id FROM uploaded').all() as { id: number }[]).map(r => r.id));
   const breakdowns = new Map((db.query('SELECT id, words FROM breakdowns').all() as { id: number; words: string }[]).map(r => [r.id, r.words]));
+  const resMeta = new Map((db.query('SELECT id, type, colloquial FROM results').all() as { id: number; type: string; colloquial: string }[]).map(r => [r.id, r]));
 
   const sentences: RawSentence[] = readFileSync(join(data, 'sentences.jsonl'), 'utf8')
     .trim()
@@ -76,16 +79,19 @@ export function exportIndex({ data = 'data', apply = false, local = false }: { d
 
   for (const s of sentences) {
     if (!uploadedIds.has(s.id)) continue;
+    let bd: BreakdownEntry[] | null = null;
     const rawBd = breakdowns.get(s.id);
     if (rawBd) {
-      try {
-        const bd = JSON.parse(rawBd) as BreakdownEntry[];
-        const lemmas = extractLemmas(bd);
-        if (lemmas.length) {
-          sentenceLemmas.set(s.id, lemmas);
-          for (const l of lemmas) docCount.set(l, (docCount.get(l) ?? 0) + 1);
-        }
-      } catch { /* ignore invalid breakdown */ }
+      try { bd = JSON.parse(rawBd) as BreakdownEntry[]; } catch { bd = null; }
+    }
+    const rm = resMeta.get(s.id);
+    if (rm && isLowQualityCard(s.tr, rm.type, rm.colloquial, bd)) continue;
+    if (bd) {
+      const lemmas = extractLemmas(bd);
+      if (lemmas.length) {
+        sentenceLemmas.set(s.id, lemmas);
+        for (const l of lemmas) docCount.set(l, (docCount.get(l) ?? 0) + 1);
+      }
     }
     for (const [ep, startMs, endMs] of s.occ) {
       const k = `${ep}:${startMs}:${s.id}`;

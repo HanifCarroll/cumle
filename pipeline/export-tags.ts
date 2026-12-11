@@ -6,6 +6,7 @@ import { Database } from 'bun:sqlite';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { detectGrammarTags, GRAMMAR_TAG_IDS, type BreakdownEntry } from '../src/grammar';
+import { isLowQualityCard } from '../src/card-quality';
 import type { Sentence } from './plan';
 import { lit } from './sql';
 
@@ -36,6 +37,7 @@ export function exportTags(opts: { data: string; apply: boolean; d1?: D1Exec; lo
   const db = new Database(join(data, 'llm.sqlite'));
   const levels = new Map((db.query('SELECT id, level FROM results').all() as { id: number; level: string }[]).map(r => [r.id, r.level]));
   const types = new Map((db.query('SELECT id, type FROM results').all() as { id: number; type: string }[]).map(r => [r.id, r.type]));
+  const colloquials = new Map((db.query('SELECT id, colloquial FROM results').all() as { id: number; colloquial: string }[]).map(r => [r.id, r.colloquial]));
   const uploadedIds = new Set((db.query('SELECT id FROM uploaded').all() as { id: number }[]).map(r => r.id));
   const breakdowns = new Map((db.query('SELECT id, words FROM breakdowns').all() as { id: number; words: string }[]).map(r => [r.id, r.words]));
 
@@ -60,6 +62,7 @@ export function exportTags(opts: { data: string; apply: boolean; d1?: D1Exec; lo
     if (bdRaw) {
       try { bd = JSON.parse(bdRaw) as BreakdownEntry[]; } catch { bd = null; }
     }
+    if (isLowQualityCard(s.tr, type, colloquials.get(s.id) ?? '', bd)) continue;
     const tags = detectGrammarTags(s.tr, bd);
     if (!tags.length) continue;
     const len = (s.words > 4 ? 1 : 0) + (s.words > 9 ? 1 : 0);
