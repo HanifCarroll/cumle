@@ -14,6 +14,9 @@
     "types": []
   },
   "include": [
-    "src/client.ts"
+    "src/client.ts",
+    "src/media-player.ts",
+    "src/episodes-ui.ts",
+    "src/sprint-ui.ts"
   ]
 }
