@@ -14,6 +14,11 @@ export type SpriteFrame = {
   timeLabel: string;
 };
 
+export type ClipPlayerState = {
+  id: string | null;
+  status: 'loading' | 'playing' | null;
+};
+
 export function pickOcc(
   occ: [number, number, number][],
   media: MediaMeta | null,
@@ -55,23 +60,31 @@ export function spriteFrame(occ: [number, number, number], media: MediaMeta): Sp
 }
 
 export type ClipPlayer = {
+  warm: (ep: number, startMs: number) => void;
   play: (clipId: string, ep: number, startMs: number, endMs: number, rate?: number) => Promise<void>;
   stop: () => void;
   activeId: () => string | null;
+  state: () => ClipPlayerState;
 };
 
 export function createClipPlayer(onChange: (activeId: string | null) => void): ClipPlayer {
   let audio: HTMLAudioElement | null = null;
   let loadedEp = 0;
+  let warmedStartSec = -1;
   let active: string | null = null;
+  let status: 'loading' | 'playing' | null = null;
+  let seq = 0;
   let endSec = 0;
-  let timer = 0;
+  let guardTimer = 0;
 
   const stop = () => {
-    clearTimeout(timer);
+    seq++;
+    clearInterval(guardTimer);
+    guardTimer = 0;
     if (audio && !audio.paused) audio.pause();
-    if (active !== null) {
+    if (active !== null || status !== null) {
       active = null;
+      status = null;
       onChange(null);
     }
   };
@@ -79,17 +92,51 @@ export function createClipPlayer(onChange: (activeId: string | null) => void): C
   const ensure = (ep: number) => {
     if (!audio) {
       audio = new Audio();
-      audio.preload = 'metadata';
+      audio.preload = 'auto';
       audio.addEventListener('timeupdate', () => {
-        if (audio && active && audio.currentTime >= endSec) stop();
+        if (audio && status === 'playing' && !audio.seeking && audio.currentTime >= endSec) stop();
       });
       audio.addEventListener('ended', stop);
     }
     if (loadedEp !== ep) {
       loadedEp = ep;
+      warmedStartSec = -1;
       audio.src = `/media/audio/${ep}`;
     }
     return audio;
+  };
+
+  const waitEvent = (el: HTMLAudioElement, okEvent: string, mySeq: number) =>
+    new Promise<boolean>(resolve => {
+      const done = (ok: boolean) => {
+        el.removeEventListener(okEvent, onOk);
+        el.removeEventListener('error', onErr);
+        resolve(ok && seq === mySeq);
+      };
+      const onOk = () => done(true);
+      const onErr = () => done(false);
+      el.addEventListener(okEvent, onOk, { once: true });
+      el.addEventListener('error', onErr, { once: true });
+    });
+
+  const warm = (ep: number, startMs: number) => {
+    if (active !== null) return;
+    const target = Math.max(0, startMs / 1000 - 0.15);
+    const sameEp = loadedEp === ep;
+    if (sameEp && Math.abs(warmedStartSec - target) < 0.2) return;
+    const el = ensure(ep);
+    warmedStartSec = target;
+    const seekWarm = () => {
+      if (active !== null || loadedEp !== ep) return;
+      try {
+        if (Math.abs(el.currentTime - target) > 0.25) el.currentTime = target;
+      } catch { /* ignore */ }
+    };
+    if (el.readyState >= 1) {
+      seekWarm();
+    } else {
+      el.addEventListener('loadedmetadata', seekWarm, { once: true });
+    }
   };
 
   const play = async (clipId: string, ep: number, startMs: number, endMs: number, rate = 1) => {
@@ -97,45 +144,53 @@ export function createClipPlayer(onChange: (activeId: string | null) => void): C
       stop();
       return;
     }
-    clearTimeout(timer);
+    clearInterval(guardTimer);
+    guardTimer = 0;
+    const mySeq = ++seq;
     const el = ensure(ep);
-    const startSec = Math.max(0, startMs / 1000 - 0.12);
-    endSec = Math.max(startSec + 0.5, endMs / 1000 + 0.28);
+    if (!el.paused) el.pause();
+
+    const startSec = Math.max(0, startMs / 1000 - 0.15);
+    endSec = Math.max(startSec + 0.6, endMs / 1000 + 0.45);
     active = clipId;
+    status = 'loading';
     onChange(clipId);
 
-    const seekAndPlay = async () => {
-      try {
-        el.playbackRate = rate;
-        el.currentTime = startSec;
-        await el.play();
-        const durMs = Math.max(700, ((endSec - startSec) / rate) * 1000 + 250);
-        clearTimeout(timer);
-        timer = window.setTimeout(stop, durMs);
-      } catch {
-        stop();
+    try {
+      if (el.readyState < 1) {
+        const ok = await waitEvent(el, 'loadedmetadata', mySeq);
+        if (!ok) { if (seq === mySeq) stop(); return; }
       }
-    };
 
-    if (el.readyState >= 1) {
-      await seekAndPlay();
-    } else {
-      await new Promise<void>(resolve => {
-        const done = () => {
-          el.removeEventListener('loadedmetadata', done);
-          el.removeEventListener('error', done);
-          resolve();
-        };
-        el.addEventListener('loadedmetadata', done, { once: true });
-        el.addEventListener('error', done, { once: true });
-      });
-      if (active === clipId) await seekAndPlay();
+      if (Math.abs(el.currentTime - startSec) > 0.25) {
+        const seekPromise = waitEvent(el, 'seeked', mySeq);
+        el.currentTime = startSec;
+        const ok = await seekPromise;
+        if (!ok) { if (seq === mySeq) stop(); return; }
+      }
+
+      if (seq !== mySeq) return;
+      el.playbackRate = rate;
+      await el.play();
+      if (seq !== mySeq) { el.pause(); return; }
+
+      status = 'playing';
+      onChange(clipId);
+      guardTimer = window.setInterval(() => {
+        if (seq !== mySeq) { clearInterval(guardTimer); return; }
+        if (el.paused) { stop(); return; }
+        if (!el.seeking && el.currentTime >= endSec) stop();
+      }, 60);
+    } catch {
+      if (seq === mySeq) stop();
     }
   };
 
   return {
+    warm,
     play,
     stop,
     activeId: () => active,
+    state: () => ({ id: active, status }),
   };
 }

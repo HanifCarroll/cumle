@@ -286,3 +286,5 @@ select { padding-right:2rem; text-overflow:ellipsis;
 @media (min-width: 1000px) {
   .episodes-view, .sprint-view { padding:1.25rem 2rem 3rem; }
 }
+
+.order-hint { margin-top:.45rem; font-size:.78rem; line-height:1.35; color:var(--muted); }

@@ -124,7 +124,15 @@ async function flush() {
     try {
       const res = await fetch('/api/review', { method: 'POST', body: JSON.stringify(a), headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', keepalive: true });
       if (!res.ok && res.status !== 400 && res.status !== 404) throw new Error(String(res.status));
-      if (res.ok) answered.set(a.id, ((await res.json()) as { last: number }).last); else { dropped++; answered.delete(a.id); }
+      if (res.ok) {
+        const ack = (await res.json()) as { last: number; knownWords?: number };
+        answered.set(a.id, ack.last);
+        if (ack.knownWords != null) {
+          const meta = getMeta();
+          store(META_KEY, { ...meta, knownWords: ack.knownWords });
+          paintOrderHint(meta.knownWords);
+        }
+      } else { dropped++; answered.delete(a.id); }
       box.remove(a); pending.shift(); acks++; wait = 1000;
       syncStatus();
       if (!pending.length && recheck) void load(false);
@@ -338,7 +346,10 @@ async function toggleLemma(lemma: string, known: boolean) {
     if (res.ok) {
       const data = (await res.json()) as { knownWords?: number };
       const meta = getMeta();
-      if (data.knownWords != null) store(META_KEY, { ...meta, knownWords: data.knownWords });
+      if (data.knownWords != null) {
+        store(META_KEY, { ...meta, knownWords: data.knownWords });
+        paintOrderHint(data.knownWords);
+      }
     }
   } catch { /* optimistic update stays */ }
 }
@@ -443,7 +454,7 @@ function render(entering: boolean, revealed = false) {
       ? '<span class="i1-pill match">i+1 · 1 new</span>'
       : unkList.length === 0
         ? '<span class="i1-pill known">All known</span>'
-        : `<span class="i1-pill">${unkList.length} new</span>`)
+        : `<span class="i1-pill" title="Fewest unknown words available for your current filters">${unkList.length} new</span>`)
     : '';
 
   let mediaHtml = '';
@@ -451,12 +462,16 @@ function render(entering: boolean, revealed = false) {
     const f = spriteFrame(mediaOcc, meta.media);
     const clipId = `card-${c.id}-${ep}-${start}`;
     const slowId = `card-slow-${c.id}-${ep}-${start}`;
-    const active = player.activeId();
+    const pst = player.state();
+    const playBusy = pst.id === clipId && pst.status === 'loading';
+    const playOn = pst.id === clipId && pst.status === 'playing';
+    const slowBusy = pst.id === slowId && pst.status === 'loading';
+    const slowOn = pst.id === slowId && pst.status === 'playing';
     mediaHtml = `<div class="scene-box">
       <div class="scene-frame" style="background-image:url('${esc(f.url)}');background-size:${f.bgSize};background-position:${f.bgPos}" aria-label="Scene from Episode ${ep} at ${f.timeLabel}">
         <div class="scene-actions">
-          <button class="play-pill${active === clipId ? ' playing' : ''}" type="button" data-act="play">${active === clipId ? '■ Stop' : '▶ Play'}</button>
-          <button class="play-pill slow${active === slowId ? ' playing' : ''}" type="button" data-act="play-slow">${active === slowId ? '■' : '0.8×'}</button>
+          <button class="play-pill${playOn ? ' playing' : ''}" type="button" data-act="play">${playBusy ? 'Loading…' : playOn ? '■ Stop' : '▶ Play'}</button>
+          <button class="play-pill slow${slowOn ? ' playing' : ''}" type="button" data-act="play-slow">${slowBusy ? '…' : slowOn ? '■' : '0.8×'}</button>
         </div>
       </div>
     </div>`;
@@ -483,8 +498,9 @@ function render(entering: boolean, revealed = false) {
       ? `<button class="reveal" data-act="reveal">${step === 0 ? 'Show word by word' : 'Show natural English'}</button>`
       : `<button class="again" data-act="again">Again<small>in 1 minute</small></button><button class="known" data-act="known">Know it<small>in ${days(next)}</small></button>`}</div>`;
 
-  if (entering && filters.autoplay && mediaOcc) {
-    void player.play(`card-${c.id}-${ep}-${start}`, ep, start, end, 1);
+  if (entering && mediaOcc) {
+    if (filters.autoplay) void player.play(`card-${c.id}-${ep}-${start}`, ep, start, end, 1);
+    else player.warm(ep, start);
   }
 }
 
@@ -612,7 +628,19 @@ function toggleStudied(tag: GrammarTagId) {
 const pill = (type: string, name: string, value: string, label: string, count: string, on: boolean) =>
   `<label class="pill"><input type="${type}" name="${name}" value="${value}"${on ? ' checked' : ''}><span>${label}<small>${count}</small></span></label>`;
 
+function paintOrderHint(knownWords = getMeta().knownWords ?? 0) {
+  const hint = $('order-hint');
+  if (filters.sort === 'shuffle') {
+    hint.textContent = 'Random order across matching cards.';
+  } else if (!knownWords) {
+    hint.textContent = '0 words known yet — mark cards Know it or tap words to unlock 1-new-word (i+1) cards. Showing fewest new words for now.';
+  } else {
+    hint.textContent = `${num(knownWords)} ${knownWords === 1 ? 'word' : 'words'} known · prioritizes 1 new word (i+1) or the fewest matching your filters.`;
+  }
+}
+
 function paintFilters(meta: Meta = getMeta()) {
+  paintOrderHint(meta.knownWords ?? 0);
   const short = (n?: number) => (n == null ? '' : n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n));
   for (const el of $('sort-mode').querySelectorAll<HTMLInputElement>('input[name=sort]')) {
     el.checked = el.value === filters.sort;
