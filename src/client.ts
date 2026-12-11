@@ -51,7 +51,7 @@ type Filters = {
 
 const LEVELS = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
 const TYPES = ['statement', 'question', 'imperative', 'exclamation', 'interjection', 'fragment'];
-const LENS: [string, string, string][] = [['', 'Any', ''], ['short', 'Short phrases', '1–4'], ['medium', 'Medium', '5–9'], ['long', 'Long', '10+']];
+const LENS: [string, string, string][] = [['', 'Any', ''], ['short', '1–4', ''], ['medium', '5–9', ''], ['long', '10+', '']];
 const GROUPS: readonly GrammarGroup[] = ['Noun endings', 'Verbs, wants, and ability', 'Connecting clauses'];
 const DEFAULTS: Filters = { levels: ['A1', 'A2'], types: TYPES.filter(t => t !== 'fragment'), ep: '', len: '', tag: '', watchedOnly: false, watchedMax: 63, sort: 'smart', autoplay: false };
 const FILTERS_KEY = 'cumle.filters', META_KEY = 'cumle.meta', STUDIED_KEY = 'cumle.studied', XRAY_KEY = 'cumle.xray';
@@ -354,6 +354,24 @@ async function toggleLemma(lemma: string, known: boolean) {
   } catch { /* optimistic update stays */ }
 }
 
+function activeFilterChips(): { key: string; label: string; accent?: boolean }[] {
+  const chips: { key: string; label: string; accent?: boolean }[] = [];
+  if (filters.tag) chips.push({ key: 'tag', label: GRAMMAR_BY_ID[filters.tag].chip, accent: true });
+  if (filters.len) {
+    const map: Record<string, string> = { short: 'Short 1–4', medium: 'Medium 5–9', long: 'Long 10+' };
+    chips.push({ key: 'len', label: map[filters.len] ?? filters.len });
+  }
+  if (filters.levels.join(',') !== DEFAULTS.levels.join(',')) {
+    chips.push({ key: 'levels', label: filters.levels.join(' · ') });
+  }
+  if (filters.ep) chips.push({ key: 'ep', label: `Episode ${filters.ep}` });
+  else if (filters.watchedOnly) chips.push({ key: 'watched', label: `Watched ≤ ${filters.watchedMax}` });
+  if (filters.types.join(',') !== DEFAULTS.types.join(',')) chips.push({ key: 'types', label: `Types (${filters.types.length})` });
+  if (filters.sort === 'shuffle') chips.push({ key: 'sort', label: 'Shuffle' });
+  if (filters.autoplay) chips.push({ key: 'autoplay', label: 'Auto-play' });
+  return chips;
+}
+
 function paintBars() {
   const prepBar = $('prep-bar');
   if (prepEp != null) {
@@ -365,11 +383,20 @@ function paintBars() {
     prepBar.innerHTML = '';
   }
 
-  const bar = $('grammar-bar');
-  if (!filters.tag || prepEp != null) { bar.hidden = true; bar.innerHTML = ''; return; }
-  const meta = GRAMMAR_BY_ID[filters.tag];
+  const bar = $('active-chips');
+  if (prepEp != null) { bar.hidden = true; bar.innerHTML = ''; return; }
+  const chips = activeFilterChips();
+  if (!chips.length) { bar.hidden = true; bar.innerHTML = ''; return; }
   bar.hidden = false;
-  bar.innerHTML = `<span>Grammar: <strong>${esc(meta.label)}</strong></span><span class="bar-actions"><button class="link" type="button" data-open-lesson="${esc(meta.id)}">Read lesson</button><button class="link" type="button" id="clear-tag">Clear</button></span>`;
+  const lessonLink = filters.tag
+    ? `<button class="link" type="button" data-open-lesson="${esc(filters.tag)}">Read lesson</button>`
+    : '';
+  const levelContext = chips.every(c => c.key !== 'levels')
+    ? `<button class="filter-chip" type="button" data-open-filters>${esc(filters.levels.join('–'))}</button>`
+    : '';
+  bar.innerHTML = chips.map(ch =>
+    `<button class="filter-chip${ch.accent ? ' accent' : ''}" type="button" data-clear="${esc(ch.key)}"><span>${esc(ch.label)}</span><span class="x" aria-hidden="true">×</span></button>`
+  ).join('') + levelContext + lessonLink + '<button class="link" type="button" data-clear="all">Reset</button>';
 }
 
 function toggleXray() {
@@ -626,7 +653,7 @@ function toggleStudied(tag: GrammarTagId) {
 
 // ---- Filters ----
 const pill = (type: string, name: string, value: string, label: string, count: string, on: boolean) =>
-  `<label class="pill"><input type="${type}" name="${name}" value="${value}"${on ? ' checked' : ''}><span>${label}<small>${count}</small></span></label>`;
+  `<label class="pill"><input type="${type}" name="${name}" value="${value}"${on ? ' checked' : ''}><span>${label}${count ? `<small>${count}</small>` : ''}</span></label>`;
 
 function paintOrderHint(knownWords = getMeta().knownWords ?? 0) {
   const hint = $('order-hint');
@@ -645,9 +672,13 @@ function paintFilters(meta: Meta = getMeta()) {
   for (const el of $('sort-mode').querySelectorAll<HTMLInputElement>('input[name=sort]')) {
     el.checked = el.value === filters.sort;
   }
-  $('levels').innerHTML = LEVELS.map(v => pill('checkbox', 'level', v, v, short(meta.levels[v]), filters.levels.includes(v))).join('');
-  $('types').innerHTML = TYPES.map(v => pill('checkbox', 'type', v, v[0].toUpperCase() + v.slice(1), short(meta.types[v]), filters.types.includes(v))).join('');
+  $('levels').innerHTML = LEVELS.map(v => pill('checkbox', 'level', v, v, '', filters.levels.includes(v))).join('');
+  $('types').innerHTML = TYPES.map(v => pill('checkbox', 'type', v, v[0].toUpperCase() + v.slice(1), '', filters.types.includes(v))).join('');
   $('lens').innerHTML = LENS.map(([v, label, range]) => pill('radio', 'len', v, label, range, filters.len === v)).join('');
+  const count = activeFilterChips().length;
+  const toggleBtn = $('filters-toggle');
+  toggleBtn.textContent = count ? `Filters (${count})` : 'Filters';
+  toggleBtn.classList.toggle('has-active', count > 0);
   const tagEl = $<HTMLSelectElement>('tag');
   const tagCounts = meta.tags ?? {};
   tagEl.innerHTML = '<option value="">All grammar</option>' + GRAMMAR_TAGS.map(t => `<option value="${t.id}">${esc(t.label)}${tagCounts[t.id] != null ? ` · ${short(tagCounts[t.id])}` : ''}</option>`).join('');
@@ -785,11 +816,23 @@ function start() {
     else if (t.closest('#prep-exit')) exitPrep();
   });
 
-  $('grammar-bar').addEventListener('click', e => {
+  $('active-chips').addEventListener('click', e => {
     const t = e.target as HTMLElement;
     const openBtn = t.closest<HTMLElement>('[data-open-lesson]');
-    if (openBtn && isGrammarTag(openBtn.dataset.openLesson)) openDrawer(openBtn.dataset.openLesson);
-    else if (t.closest('#clear-tag')) { filters = { ...filters, tag: '' }; filtersChanged(); }
+    if (openBtn && isGrammarTag(openBtn.dataset.openLesson)) { openDrawer(openBtn.dataset.openLesson); return; }
+    if (t.closest('[data-open-filters]')) { open(true); return; }
+    const clr = t.closest<HTMLElement>('[data-clear]')?.dataset.clear;
+    if (!clr) return;
+    if (clr === 'all') filters = structuredClone(DEFAULTS);
+    else if (clr === 'tag') filters = { ...filters, tag: '' };
+    else if (clr === 'len') filters = { ...filters, len: '' };
+    else if (clr === 'levels') filters = { ...filters, levels: [...DEFAULTS.levels] };
+    else if (clr === 'ep') filters = { ...filters, ep: '' };
+    else if (clr === 'watched') filters = { ...filters, watchedOnly: false };
+    else if (clr === 'types') filters = { ...filters, types: [...DEFAULTS.types] };
+    else if (clr === 'sort') filters = { ...filters, sort: 'smart' };
+    else if (clr === 'autoplay') filters = { ...filters, autoplay: false };
+    filtersChanged();
   });
 
   $('lessons-view').addEventListener('click', handleLessonAction);
@@ -832,6 +875,7 @@ function start() {
     else if (k === 'a') { e.preventDefault(); playCurrentCard(1); }
     else if (k === 's') { e.preventDefault(); playCurrentCard(0.8); }
     else if (k === 'x') { e.preventDefault(); toggleXray(); }
+    else if (k === 'f') { e.preventDefault(); open(!document.body.classList.contains('filters-open')); }
     else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
       const n = pieces(queue[0].tr).filter(p => p.word).length, by = e.key === 'ArrowRight' ? 1 : -1;
       const tappable = wordInfo(queue[0], pieces(queue[0].tr), pieces(queue[0].literal))[0];

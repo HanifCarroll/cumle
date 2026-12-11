@@ -22,7 +22,7 @@
   </nav>
   <p id="summary" class="summary" aria-live="polite"></p>
   <p id="sync" class="sync" role="status"></p>
-  <button id="filters-toggle" class="ghost" aria-expanded="false" aria-controls="filters">Filters</button>
+  <button id="filters-toggle" class="ghost filters-btn" aria-expanded="false" aria-controls="filters">Filters</button>
 </header>
 <div id="backdrop" class="backdrop"></div>
 <div id="cards-view" class="layout">
@@ -30,7 +30,7 @@
     <div class="filters-head">
       <h2>Filters</h2>
       <button id="filters-reset" class="link" type="button">Reset</button>
-      <button id="filters-done" class="ghost" type="button">Done</button>
+      <button id="filters-done" class="ghost close-x" type="button" aria-label="Close filters">×</button>
     </div>
     <fieldset>
       <legend>Order</legend>
@@ -44,27 +44,34 @@
       <legend>Grammar</legend>
       <select id="tag" aria-label="Grammar tag"><option value="">All grammar</option></select>
     </fieldset>
-    <fieldset><legend>Length in words</legend><div id="lens" class="pills cols-2"></div></fieldset>
-    <fieldset><legend>Level</legend><div id="levels" class="pills cols-3"></div></fieldset>
-    <fieldset><legend>Type</legend><div id="types" class="pills cols-2"></div></fieldset>
-    <label class="field" for="ep">Episode</label>
-    <div class="stepper">
-      <button id="ep-prev" class="ghost" type="button" aria-label="Previous episode">‹</button>
-      <select id="ep"><option value="">All episodes</option></select>
-      <button id="ep-next" class="ghost" type="button" aria-label="Next episode">›</button>
-    </div>
+    <fieldset><legend>Level</legend><div id="levels" class="pills cols-6"></div></fieldset>
     <div class="watched-row">
       <label class="watched-toggle"><input id="watched-only" type="checkbox"><span>Watched only</span></label>
       <label class="watched-ep"><span>up to ep</span><input id="watched-max" type="number" min="1" max="104" value="63"></label>
     </div>
-    <label class="watched-toggle autoplay-row"><input id="autoplay-audio" type="checkbox"><span>Auto-play card audio</span></label>
+    <details id="more-filters" class="more-filters">
+      <summary>More filters <span class="more-sub">(Length, Type, Episode, Audio)</span></summary>
+      <div class="more-body">
+        <fieldset><legend>Length in words</legend><div id="lens" class="pills cols-4"></div></fieldset>
+        <fieldset><legend>Type</legend><div id="types" class="pills cols-2"></div></fieldset>
+        <div>
+          <label class="field" for="ep">Episode</label>
+          <div class="stepper">
+            <button id="ep-prev" class="ghost" type="button" aria-label="Previous episode">‹</button>
+            <select id="ep"><option value="">All episodes</option></select>
+            <button id="ep-next" class="ghost" type="button" aria-label="Next episode">›</button>
+          </div>
+        </div>
+        <label class="watched-toggle autoplay-row"><input id="autoplay-audio" type="checkbox"><span>Auto-play card audio</span></label>
+      </div>
+    </details>
     <p id="match" class="match"></p>
   </aside>
   <main>
     <div id="prep-bar" class="grammar-bar prep-bar" hidden></div>
-    <div id="grammar-bar" class="grammar-bar" hidden></div>
+    <div id="active-chips" class="active-chips" hidden></div>
     <article id="card" class="card"><p class="note">Loading…</p></article>
-    <p class="keys" aria-hidden="true"><span><kbd>Space</kbd> reveal</span><span><kbd>1</kbd> again</span><span><kbd>2</kbd> know it</span><span><kbd>A</kbd> play</span><span><kbd>S</kbd> slow</span><span><kbd>X</kbd> x-ray</span><span><kbd>←</kbd><kbd>→</kbd> words</span></p>
+    <p class="keys" aria-hidden="true"><span><kbd>Space</kbd> reveal</span><span><kbd>1</kbd> again</span><span><kbd>2</kbd> know it</span><span><kbd>A</kbd> play</span><span><kbd>S</kbd> slow</span><span><kbd>X</kbd> x-ray</span><span><kbd>F</kbd> filters</span><span><kbd>←</kbd><kbd>→</kbd> words</span></p>
   </main>
 </div>
 <section id="episodes-view" class="episodes-view" hidden aria-label="Episode Reader"></section>
