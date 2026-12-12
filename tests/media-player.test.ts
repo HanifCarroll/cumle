@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { clipUrl, createClipPlayer, type AudioLike } from '../src/media-player';
+import { clipUrl, createClipPlayer, isVerifiedOcc, pickOcc, type AudioLike } from '../src/media-player';
 
 type ListenerEntry = { fn: () => void; once: boolean };
 
@@ -141,5 +141,19 @@ describe('createClipPlayer', () => {
     desktopPlayer.warm(23, 4_356_500, 4_358_940);
     desktopPlayer.warm(23, 4_356_500, 4_358_940);
     expect(fetched).toEqual(['/media/clip/23?s=4356500&e=4358940']);
+  });
+});
+
+describe('pickOcc and verified audio gating', () => {
+  const media = { episodes: [5, 10, 39], intervalSec: 4, cols: 10, rows: 10, w: 320, h: 180 };
+
+  it('skips unverified (q=0) occurrences and selects verified ones', () => {
+    expect(isVerifiedOcc([5, 1000, 2000, 0])).toBe(false);
+    expect(isVerifiedOcc([39, 1000, 2000, 62])).toBe(true);
+    expect(isVerifiedOcc([10, 1000, 2000])).toBe(true);
+
+    expect(pickOcc([[5, 1000, 2000, 0], [39, 4000, 4600, 62]], media, 5)).toEqual([39, 4000, 4600, 62]);
+    expect(pickOcc([[5, 1000, 2000, 0], [10, 2000, 2800, 0]], media)).toBeNull();
+    expect(pickOcc([[39, 4000, 4600, 62], [10, 2000, 2800, 80]], media, 10)).toEqual([10, 2000, 2800, 80]);
   });
 });

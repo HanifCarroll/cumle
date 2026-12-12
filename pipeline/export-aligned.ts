@@ -1,24 +1,17 @@
-// Applies forced-aligned timestamps from data/aligned/epNNN.json into remote/local D1 sentences.occ and episode_lines.
+// Applies forced-aligned timestamps and quality scores from data/aligned/epNNN.json into D1 sentences.occ and episode_lines.
 // Usage:
 //   bun pipeline/export-aligned.ts --episodes 55 [--data data] [--apply | --local] [--resume-from N]
 //   bun pipeline/export-aligned.ts --episodes all [--data data] [--apply | --local] [--resume-from N]
-import { Database } from 'bun:sqlite';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { isLowQualityCard } from '../src/card-quality';
-import type { BreakdownEntry } from '../src/grammar';
 import { parseEpisodeSpec } from './align-audio';
+import { loadCorpusFilter } from './corpus-filter';
 import { lit } from './sql';
 
-export type OccTuple = [number, number, number];
-export type AlignedOverlay = Map<string, [number, number]>;
+export type OccTuple = [number, number, number] | [number, number, number, number];
+export type AlignedOverride = { startMs: number; endMs: number; q: number };
+export type AlignedOverlay = Map<string, AlignedOverride>;
 export type D1Exec = (args: string[]) => { exitCode: number; out: string };
-
-type RawSentence = {
-  id: number;
-  tr: string;
-  occ: OccTuple[];
-};
 
 type AlignedFile = {
   ep: number;
@@ -29,6 +22,8 @@ type AlignedFile = {
     cueEndMs: number;
     startMs: number;
     endMs: number;
+    score?: number;
+    source?: string;
   }>;
 };
 
@@ -62,11 +57,20 @@ export function loadAlignedOverrides(data: string): { overrides: AlignedOverlay;
     for (const item of parsed.items ?? []) {
       const key = `${ep}:${item.cueStartMs}:${item.id}`;
       if (!overrides.has(key)) {
-        overrides.set(key, [item.startMs, item.endMs]);
+        const q = item.source === 'aligned'
+          ? Math.max(1, Math.min(100, Math.round((item.score ?? 0) * 100)))
+          : 0;
+        overrides.set(key, { startMs: item.startMs, endMs: item.endMs, q });
       }
     }
   }
   return { overrides, alignedEps };
+}
+
+function occSortKey(o: OccTuple): { tier: number; q: number } {
+  const q = o[3];
+  if (q === undefined) return { tier: 1, q: 0 };
+  return q > 0 ? { tier: 2, q } : { tier: 0, q: 0 };
 }
 
 export function applyAlignedOcc(
@@ -77,24 +81,35 @@ export function applyAlignedOcc(
   if (!overrides.size) return { occ, changed: false };
   const next: OccTuple[] = [];
   const seen = new Set<string>();
-  let changed = false;
 
-  for (const [ep, origStart, origEnd] of occ) {
+  for (const o of occ) {
+    const ep = o[0];
+    const origStart = o[1];
+    const origEnd = o[2];
     const hit = overrides.get(`${ep}:${origStart}:${id}`);
-    const startMs = hit ? hit[0] : origStart;
-    const endMs = hit ? hit[1] : origEnd;
-    if (hit && (startMs !== origStart || endMs !== origEnd)) {
-      changed = true;
-    }
+    const startMs = hit ? hit.startMs : origStart;
+    const endMs = hit ? hit.endMs : origEnd;
     const dedupeKey = `${ep}:${startMs}`;
-    if (seen.has(dedupeKey)) {
-      changed = true;
-      continue;
-    }
+    if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
-    next.push([ep, startMs, endMs]);
+    if (hit) {
+      next.push([ep, startMs, endMs, hit.q]);
+    } else if (o.length === 4) {
+      next.push([ep, startMs, endMs, o[3]]);
+    } else {
+      next.push([ep, startMs, endMs]);
+    }
   }
-  return { occ: next, changed };
+
+  next.sort((a, b) => {
+    const ka = occSortKey(a);
+    const kb = occSortKey(b);
+    return (kb.tier - ka.tier) || (kb.q - ka.q) || (a[0] - b[0]) || (a[1] - b[1]);
+  });
+
+  const capped = next.slice(0, 20);
+  const changed = JSON.stringify(capped) !== JSON.stringify(occ);
+  return { occ: capped, changed };
 }
 
 export function buildAlignedSql(opts: {
@@ -116,51 +131,32 @@ export function buildAlignedSql(opts: {
 
   if (!targetEps.length) {
     log('no aligned episode files found for target episodes');
-    return { files: [] as string[], updatedSentences: 0, targetEps, expectedEpLines: 0 };
+    return { files: [] as string[], updatedSentences: 0, targetEps, expectedEpLines: 0, keptCount: 0 };
   }
 
   const targetEpSet = new Set(targetEps);
-  const db = new Database(join(data, 'llm.sqlite'));
-  const uploadedIds = new Set((db.query('SELECT id FROM uploaded').all() as { id: number }[]).map(r => r.id));
-  const resMeta = new Map(
-    (db.query('SELECT id, type, colloquial FROM results').all() as { id: number; type: string; colloquial: string }[])
-      .map(r => [r.id, r]),
-  );
-  const breakdowns = new Map(
-    (db.query('SELECT id, words FROM breakdowns').all() as { id: number; words: string }[])
-      .map(r => [r.id, r.words]),
-  );
-
-  const allSentences: RawSentence[] = readFileSync(join(data, 'sentences.jsonl'), 'utf8')
-    .trim()
-    .split('\n')
-    .filter(Boolean)
-    .map(l => JSON.parse(l));
+  const { keptSentences } = loadCorpusFilter(data);
 
   const sentStmts: string[] = [];
   const epLineSet = new Set<string>();
   const epLineVals: string[] = [];
   let keptCount = 0;
 
-  for (const s of allSentences) {
-    if (!uploadedIds.has(s.id)) continue;
-    let bd: BreakdownEntry[] | null = null;
-    const rawBd = breakdowns.get(s.id);
-    if (rawBd) {
-      try { bd = JSON.parse(rawBd) as BreakdownEntry[]; } catch { bd = null; }
-    }
-    const rm = resMeta.get(s.id);
-    if (rm && isLowQualityCard(s.tr, rm.type, rm.colloquial, bd)) continue;
+  for (const { sentence: s } of keptSentences) {
     keptCount++;
-
     const { occ: newOcc, changed } = applyAlignedOcc(s.id, s.occ, overrides);
     const touchesTarget = s.occ.some(o => targetEpSet.has(o[0])) || newOcc.some(o => targetEpSet.has(o[0]));
     if (touchesTarget && changed) {
       sentStmts.push(`UPDATE sentences SET occ = ${lit(JSON.stringify(newOcc))} WHERE id = ${s.id};`);
     }
 
-    for (const [ep, startMs, endMs] of newOcc) {
+    // Populate episode_lines with all chronological occurrences in target episodes (not capped to 20).
+    for (const o of s.occ) {
+      const ep = o[0];
       if (!targetEpSet.has(ep)) continue;
+      const hit = overrides.get(`${ep}:${o[1]}:${s.id}`);
+      const startMs = hit ? hit.startMs : o[1];
+      const endMs = hit ? hit.endMs : o[2];
       const k = `${ep}:${startMs}:${s.id}`;
       if (epLineSet.has(k)) continue;
       epLineSet.add(k);

@@ -4,7 +4,7 @@ import { createChatController, type ChatContextPayload } from './chat-ui';
 import { createEpisodesController } from './episodes-ui';
 import { GRAMMAR_BY_ID, GRAMMAR_TAGS, isGrammarTag, type GrammarGroup, type GrammarTagId } from './grammar';
 import { LESSONS } from './lessons';
-import { createClipPlayer, pickOcc, spriteFrame, type MediaMeta } from './media-player';
+import { createClipPlayer, pickOcc, spriteFrame, type MediaMeta, type OccTuple } from './media-player';
 import { outbox, type Answer } from './outbox';
 import { explain } from './parts';
 import { hasUrlAppParams, parseUrlState, serializeUrlState, type FilterState, type ViewName } from './url-state';
@@ -23,7 +23,7 @@ type Card = {
   type: string;
   words: number;
   eps: number[];
-  occ: [number, number, number][];
+  occ: OccTuple[];
   n_occ: number;
   breakdown: Entry[] | null;
   tags?: GrammarTagId[];
@@ -83,7 +83,10 @@ let drawerTag: GrammarTagId | null = null;
 let prepEp: number | null = null;
 let prepKnownShare: number | null = null;
 
-let queue: Card[] = [], revealed = false, selected = -1;
+type EditDraft = { tr: string; colloquial: string; literal: string; level: string; type: string; breakdown: Entry[] };
+let queue: Card[] = [], revealed = false, selected = -1, lastRenderedCardId: number | null = null;
+let editing = false, confirmDelete = false, editSaving = false, editError = '', editBdOpen = false;
+let editDraft: EditDraft = { tr: '', colloquial: '', literal: '', level: 'A1', type: 'statement', breakdown: [] };
 let total: number | null = 0, dueLeft = 0, state: 'loading' | 'ready' | 'error' = 'loading';
 let generation = 0, inFlight: AbortController | null = null, loading = false, exhausted = false, cursor = 0, debounce = 0, dirty = false;
 let stale = false, recheck = false;
@@ -172,9 +175,13 @@ function answer(result: 'again' | 'known') {
   if (saving) render(false); else advance();
 }
 
+function clearEditState() {
+  editing = false; confirmDelete = false; editSaving = false; editError = ''; editBdOpen = false;
+}
+
 function advance() {
   const c = queue.shift();
-  saving = false; revealed = false; selected = -1;
+  saving = false; revealed = false; selected = -1; clearEditState();
   if (c?.review) dueLeft = Math.max(0, dueLeft - 1);
   if (!prepEp) {
     if (!queue.length) exhausted = false;
@@ -187,7 +194,7 @@ function invalidate() {
   inFlight?.abort(); generation++;
   player.stop();
   loading = false; exhausted = false; recheck = false; cursor = 0;
-  queue = []; revealed = false; selected = -1; saving = false;
+  queue = []; revealed = false; selected = -1; saving = false; clearEditState();
 }
 const setStale = (on: boolean) => { stale = on; $('card').classList.toggle('stale', on); };
 
@@ -424,6 +431,12 @@ function toggleXray() {
 function render(entering: boolean, justRevealed = false) {
   paintBars();
   const el = $('card'), c = queue[0], meta = getMeta();
+  const nextCardId = c?.id ?? null;
+  if (lastRenderedCardId !== null && nextCardId !== lastRenderedCardId) {
+    clearEditState();
+    chatCtrl?.reset();
+  }
+  lastRenderedCardId = nextCardId;
   if (state === 'ready') {
     if (prepEp != null) {
       $('summary').textContent = `Prep Ep ${prepEp} · ${queue.length} left`;
@@ -519,6 +532,69 @@ function render(entering: boolean, justRevealed = false) {
     </div>`;
   }
 
+  if (editing) {
+    const bdRows = editDraft.breakdown.map((entry, idx) => `
+      <div class="edit-bd-row">
+        <input type="text" placeholder="Word" aria-label="Word" lang="tr" data-bd-idx="${idx}" data-bd-field="w" value="${esc(entry.w)}">
+        <input type="text" placeholder="Root" aria-label="Root" lang="tr" data-bd-idx="${idx}" data-bd-field="base" value="${esc(entry.base ?? '')}">
+        <input type="text" placeholder="Meaning" aria-label="Meaning" data-bd-idx="${idx}" data-bd-field="meaning" value="${esc(entry.meaning ?? '')}">
+        <input type="text" placeholder="Parts" aria-label="Parts" data-bd-idx="${idx}" data-bd-field="parts" value="${esc(entry.parts ?? '')}">
+        <button type="button" class="ghost edit-bd-del" data-act="bd-remove" data-bd-idx="${idx}" aria-label="Remove word" ${editSaving ? 'disabled' : ''}>×</button>
+      </div>`).join('');
+    el.innerHTML = `
+      <div class="meta">
+        <span class="badge">${esc(c.level)}</span>
+        <span>${esc(c.type)}</span>
+        <span>Episode ${esc(ep)} · ${clock(start)}${more}</span>
+        <button class="edit-card-btn on" type="button" data-act="edit-cancel" aria-pressed="true" ${editSaving ? 'disabled' : ''}>Editing</button>
+        <span class="status">${c.review ? 'Review' : 'New'}</span>
+      </div>
+      <form class="card-edit" id="card-edit">
+        <label class="edit-field">
+          <span>Turkish</span>
+          <textarea id="edit-tr" name="tr" rows="2" lang="tr" required ${editSaving ? 'disabled' : ''}>${esc(editDraft.tr)}</textarea>
+        </label>
+        <label class="edit-field">
+          <span>Natural English</span>
+          <textarea id="edit-colloquial" name="colloquial" rows="2" required ${editSaving ? 'disabled' : ''}>${esc(editDraft.colloquial)}</textarea>
+        </label>
+        <label class="edit-field">
+          <span>Literal gloss</span>
+          <textarea id="edit-literal" name="literal" rows="2" required ${editSaving ? 'disabled' : ''}>${esc(editDraft.literal)}</textarea>
+        </label>
+        <div class="edit-grid">
+          <label class="edit-field">
+            <span>Level</span>
+            <select id="edit-level" name="level" ${editSaving ? 'disabled' : ''}>${LEVELS.map(lv => `<option value="${lv}"${editDraft.level === lv ? ' selected' : ''}>${lv}</option>`).join('')}</select>
+          </label>
+          <label class="edit-field">
+            <span>Type</span>
+            <select id="edit-type" name="type" ${editSaving ? 'disabled' : ''}>${TYPES.map(tp => `<option value="${tp}"${editDraft.type === tp ? ' selected' : ''}>${tp}</option>`).join('')}</select>
+          </label>
+        </div>
+        <details class="edit-bd"${editBdOpen ? ' open' : ''}>
+          <summary>Word breakdown (${editDraft.breakdown.length} ${editDraft.breakdown.length === 1 ? 'word' : 'words'})</summary>
+          <div class="edit-bd-list">
+            ${bdRows || '<p class="edit-bd-empty">No word breakdown entries.</p>'}
+            <button type="button" class="ghost edit-bd-add" data-act="bd-add" ${editSaving ? 'disabled' : ''}>+ Add word</button>
+          </div>
+        </details>
+        ${editError ? `<p class="edit-error" role="alert">${esc(editError)}</p>` : ''}
+        <div class="edit-actions">
+          <div class="edit-danger">
+            ${confirmDelete
+              ? `<button type="button" class="edit-del-confirm" data-act="edit-delete-confirm" ${editSaving ? 'disabled' : ''}>${editSaving ? 'Deleting…' : 'Confirm delete'}</button><button type="button" class="ghost" data-act="edit-delete-cancel" ${editSaving ? 'disabled' : ''}>Keep</button>`
+              : `<button type="button" class="edit-del-btn" data-act="edit-delete" ${editSaving ? 'disabled' : ''}>Delete card</button>`}
+          </div>
+          <div class="edit-save-group">
+            <button type="button" class="ghost" data-act="edit-cancel" ${editSaving ? 'disabled' : ''}>Cancel</button>
+            <button type="submit" class="primary" ${editSaving ? 'disabled' : ''}>${editSaving ? 'Saving…' : 'Save'}</button>
+          </div>
+        </div>
+      </form>`;
+    return;
+  }
+
   el.innerHTML = `
     <div class="meta">
       <span class="badge">${esc(c.level)}</span>
@@ -526,6 +602,7 @@ function render(entering: boolean, justRevealed = false) {
       <span>Episode ${esc(ep)} · ${clock(start)}${more}</span>
       ${i1Pill}
       <button class="xray-btn${xrayOn ? ' on' : ''}" type="button" data-act="xray" aria-pressed="${xrayOn}">X-Ray</button>
+      <button class="edit-card-btn" type="button" data-act="edit-card" aria-pressed="false">Edit</button>
       <span class="status">${c.review ? 'Review' : 'New'}</span>
     </div>
     ${mediaHtml}
@@ -552,6 +629,165 @@ function reveal() {
 function select(i: number) {
   selected = i === selected ? -1 : i;
   render(false);
+}
+
+function enterEdit() {
+  const c = queue[0];
+  if (!c) return;
+  player.stop();
+  editing = true;
+  confirmDelete = false;
+  editSaving = false;
+  editError = '';
+  editBdOpen = false;
+  editDraft = {
+    tr: c.tr,
+    colloquial: c.colloquial,
+    literal: c.literal,
+    level: c.level,
+    type: c.type,
+    breakdown: c.breakdown ? c.breakdown.map(e => ({ ...e })) : [],
+  };
+  render(false);
+  setTimeout(() => {
+    const trInput = document.getElementById('edit-tr') as HTMLTextAreaElement | null;
+    trInput?.focus();
+  }, 20);
+}
+
+function syncEditDraftFromDom() {
+  const form = document.getElementById('card-edit') as HTMLFormElement | null;
+  if (!form) return;
+  const trEl = document.getElementById('edit-tr') as HTMLTextAreaElement | null;
+  const colEl = document.getElementById('edit-colloquial') as HTMLTextAreaElement | null;
+  const litEl = document.getElementById('edit-literal') as HTMLTextAreaElement | null;
+  const lvlEl = document.getElementById('edit-level') as HTMLSelectElement | null;
+  const typEl = document.getElementById('edit-type') as HTMLSelectElement | null;
+  const detEl = form.querySelector<HTMLDetailsElement>('.edit-bd');
+  if (detEl) editBdOpen = detEl.open;
+  if (trEl) editDraft.tr = trEl.value;
+  if (colEl) editDraft.colloquial = colEl.value;
+  if (litEl) editDraft.literal = litEl.value;
+  if (lvlEl) editDraft.level = lvlEl.value;
+  if (typEl) editDraft.type = typEl.value;
+  for (const inp of form.querySelectorAll<HTMLInputElement>('[data-bd-idx][data-bd-field]')) {
+    const idx = Number(inp.dataset.bdIdx);
+    const field = inp.dataset.bdField as keyof Entry;
+    if (editDraft.breakdown[idx]) {
+      editDraft.breakdown[idx][field] = inp.value;
+    }
+  }
+}
+
+async function saveCardEdit() {
+  const c = queue[0];
+  if (!c || editSaving) return;
+  syncEditDraftFromDom();
+  const tr = editDraft.tr.trim();
+  const colloquial = editDraft.colloquial.trim();
+  const literal = editDraft.literal.trim();
+  if (!tr || !colloquial || !literal) {
+    editError = 'Turkish, natural English, and literal gloss cannot be empty.';
+    render(false);
+    return;
+  }
+  const cleanBd: Entry[] = [];
+  for (const row of editDraft.breakdown) {
+    const w = (row.w ?? '').trim();
+    const base = (row.base ?? '').trim();
+    const meaning = (row.meaning ?? '').trim();
+    const parts = (row.parts ?? '').trim();
+    if (!w && !base && !meaning && !parts) continue;
+    if (!w) {
+      editError = 'Every word breakdown row needs a Turkish word.';
+      editBdOpen = true;
+      render(false);
+      return;
+    }
+    const entry: Entry = { w };
+    if (base) entry.base = base;
+    if (meaning) entry.meaning = meaning;
+    if (parts) entry.parts = parts;
+    cleanBd.push(entry);
+  }
+
+  editSaving = true;
+  editError = '';
+  confirmDelete = false;
+  render(false);
+  try {
+    const res = await fetch(`/api/cards/${c.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({
+        tr,
+        colloquial,
+        literal,
+        level: editDraft.level,
+        type: editDraft.type,
+        breakdown: cleanBd.length ? cleanBd : null,
+      }),
+    });
+    if (!res.ok) throw new Error(String(res.status));
+    const data = (await res.json()) as { card: Card };
+    if (queue[0]?.id === c.id) {
+      queue[0] = data.card;
+      syncKnownFromCards([data.card]);
+      clearEditState();
+      selected = -1;
+      render(false);
+      void refreshMeta();
+    }
+  } catch {
+    if (queue[0]?.id === c.id) {
+      editSaving = false;
+      editError = 'Could not save changes. Please check your inputs and try again.';
+      render(false);
+    }
+  }
+}
+
+async function deleteCurrentCard() {
+  const c = queue[0];
+  if (!c || editSaving) return;
+  editSaving = true;
+  editError = '';
+  render(false);
+  try {
+    const res = await fetch(`/api/cards/${c.id}`, {
+      method: 'DELETE',
+      credentials: 'same-origin',
+    });
+    if (!res.ok && res.status !== 404) throw new Error(String(res.status));
+    for (let i = pending.length - 1; i >= 0; i--) {
+      if (pending[i].id === c.id) {
+        box.remove(pending[i]);
+        pending.splice(i, 1);
+      }
+    }
+    answered.delete(c.id);
+    if (queue[0]?.id === c.id) {
+      queue.shift();
+      if (total != null) total = Math.max(0, total - 1);
+      if (c.review) dueLeft = Math.max(0, dueLeft - 1);
+      revealed = false;
+      selected = -1;
+      clearEditState();
+      if (!prepEp) {
+        if (!queue.length) exhausted = false;
+        if (queue.length <= LOW_WATER) void load(false);
+      }
+      render(true);
+      void refreshMeta();
+    }
+  } catch {
+    if (queue[0]?.id === c.id) {
+      editSaving = false;
+      editError = 'Could not delete card. Please try again.';
+      render(false);
+    }
+  }
 }
 
 // ---- Lessons & Drawer ----
@@ -932,11 +1168,32 @@ function start() {
   $('lessons-view').addEventListener('click', handleLessonAction);
   $('lesson-drawer').addEventListener('click', handleLessonAction);
 
+  $('card').addEventListener('submit', e => {
+    if ((e.target as HTMLElement)?.id === 'card-edit') {
+      e.preventDefault();
+      void saveCardEdit();
+    }
+  });
+
   $('card').addEventListener('click', e => {
-    const t = e.target as HTMLElement, w = t.closest<HTMLElement>('[data-word]'), act = t.closest<HTMLElement>('[data-act]')?.dataset.act;
+    const t = e.target as HTMLElement, w = t.closest<HTMLElement>('[data-word]'), actEl = t.closest<HTMLElement>('[data-act]'), act = actEl?.dataset.act;
     const chip = t.closest<HTMLElement>('[data-open-lesson]');
     const lem = t.closest<HTMLElement>('[data-lemma]');
-    if (chip && isGrammarTag(chip.dataset.openLesson)) openDrawer(chip.dataset.openLesson);
+    if (act === 'edit-card') enterEdit();
+    else if (act === 'edit-cancel') { clearEditState(); render(false); }
+    else if (act === 'edit-delete') { syncEditDraftFromDom(); confirmDelete = true; editError = ''; render(false); }
+    else if (act === 'edit-delete-cancel') { syncEditDraftFromDom(); confirmDelete = false; render(false); }
+    else if (act === 'edit-delete-confirm') void deleteCurrentCard();
+    else if (act === 'bd-add') { syncEditDraftFromDom(); editBdOpen = true; editDraft.breakdown.push({ w: '', base: '', meaning: '', parts: '' }); render(false); }
+    else if (act === 'bd-remove') {
+      syncEditDraftFromDom();
+      const idx = Number(actEl?.dataset.bdIdx);
+      if (Number.isInteger(idx) && idx >= 0) editDraft.breakdown.splice(idx, 1);
+      editBdOpen = true;
+      render(false);
+    }
+    else if (editing || t.closest('.card-edit')) return;
+    else if (chip && isGrammarTag(chip.dataset.openLesson)) openDrawer(chip.dataset.openLesson);
     else if (act === 'ask-word') {
       const w = t.closest<HTMLElement>('[data-ask]')?.dataset.ask;
       if (w) chatCtrl.ask(`Explain "${w}" in this sentence.`);
@@ -951,7 +1208,7 @@ function start() {
     else if (act === 'reset') $('filters-reset').click();
     else if (act === 'prep-open') exitPrep(prepEp ?? undefined);
     else if (act === 'prep-exit') exitPrep();
-    else if (act === 'reveal' || (!t.closest('.wordcard') && !t.closest('.tag-chips') && !t.closest('.scene-box') && !t.closest('.xray-btn') && getSelection()?.isCollapsed !== false)) reveal();
+    else if (act === 'reveal' || (!t.closest('.wordcard') && !t.closest('.tag-chips') && !t.closest('.scene-box') && !t.closest('.xray-btn') && !t.closest('.edit-card-btn') && getSelection()?.isCollapsed !== false)) reveal();
   });
 
   document.addEventListener('keydown', e => {
@@ -959,6 +1216,7 @@ function start() {
     const t = e.target as HTMLElement;
     if (e.key === 'Escape') {
       if (drawerTag) closeDrawer();
+      else if (editing) { clearEditState(); render(false); }
       else if (chatCtrl.isOpen()) chatCtrl.close();
       else if (document.body.classList.contains('filters-open')) open(false);
       else if (selected >= 0) select(selected);
@@ -967,7 +1225,7 @@ function start() {
     if (drawerTag || t.closest('select, input, textarea')) return;
     if (e.key.toLowerCase() === 'c' && !t.closest('button')) { e.preventDefault(); chatCtrl.toggle(); return; }
     if (view === 'sprint' && sprintCtrl.handleKey(e)) return;
-    if (view !== 'cards' || !queue[0]) return;
+    if (view !== 'cards' || !queue[0] || editing) return;
     const k = e.key.toLowerCase();
     if ((e.key === ' ' || e.key === 'Enter') && !t.closest('button')) { e.preventDefault(); reveal(); }
     else if (e.key === '1') answer('again');
@@ -975,6 +1233,7 @@ function start() {
     else if (k === 'a') { e.preventDefault(); playCurrentCard(1); }
     else if (k === 's') { e.preventDefault(); playCurrentCard(0.8); }
     else if (k === 'x') { e.preventDefault(); toggleXray(); }
+    else if (k === 'e') { e.preventDefault(); enterEdit(); }
     else if (k === 'f') { e.preventDefault(); open(!document.body.classList.contains('filters-open')); }
     else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
       const n = pieces(queue[0].tr).filter(p => p.word).length, by = e.key === 'ArrowRight' ? 1 : -1;

@@ -1,5 +1,5 @@
 import { GRAMMAR_BY_ID, isGrammarTag, type BreakdownEntry, type GrammarTagId } from './grammar';
-import { pickOcc, spriteFrame, type ClipPlayer, type MediaMeta } from './media-player';
+import { pickOcc, spriteFrame, type ClipPlayer, type MediaMeta, type OccTuple } from './media-player';
 import { explain } from './parts';
 import { normalizeLemma } from './vocab';
 import { pieces } from './words';
@@ -14,7 +14,7 @@ export type EpisodeLine = {
   type: string;
   words: number;
   eps: number[];
-  occ: [number, number, number][];
+  occ: OccTuple[];
   breakdown: BreakdownEntry[] | null;
   tags?: GrammarTagId[];
   unknownLemmas?: string[];

@@ -4,6 +4,7 @@ import type { AppEnv } from './env';
 import { detectGrammarTags, isGrammarTag, type BreakdownEntry, type GrammarTagId } from './grammar';
 import { buildSprintQuestion, isSprintMode, SPRINT_MODES, type SprintCardInput, type SprintQuestion } from './sprint';
 import { extractLemmas, normalizeLemma, rankSmartPool, type SmartCandidate } from './vocab';
+import { pieces } from './words';
 
 export const LEVELS = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
 export const TYPES = ['statement', 'question', 'imperative', 'exclamation', 'interjection', 'fragment'];
@@ -60,7 +61,7 @@ function rowLemmas(bd: BreakdownEntry[] | null, svLemmas?: string | null): strin
 const card = (r: Row, knownSet?: ReadonlySet<string>, preferredEp?: number) => {
   const bd = breakdown(r.breakdown);
   const eps = JSON.parse(r.eps) as number[];
-  const occ = JSON.parse(r.occ) as [number, number, number][];
+  const occ = JSON.parse(r.occ) as ([number, number, number] | [number, number, number, number])[];
   if (preferredEp != null) {
     occ.sort((a, b) => (a[0] === preferredEp ? 0 : 1) - (b[0] === preferredEp ? 0 : 1));
   }
@@ -488,7 +489,7 @@ api.get('/episode/:ep/prep', async c => {
     knownWordShare,
     cards: chosen.map(x => {
       const out = card(x.row, knownSet, ep);
-      if (out.occ[0]?.[0] !== ep) {
+      if (!out.occ.some(o => o[0] === ep)) {
         out.occ.unshift([ep, x.row.first_ms, x.row.first_end_ms]);
       }
       return out;
@@ -566,7 +567,7 @@ api.get('/sprint', async c => {
       tr: r.tr,
       colloquial: r.colloquial,
       literal: r.literal,
-      occ: JSON.parse(r.occ) as [number, number, number][],
+      occ: JSON.parse(r.occ) as ([number, number, number] | [number, number, number, number])[],
       breakdown: breakdown(r.breakdown),
     };
     const q = buildSprintQuestion(input, modeRaw, seed++);
@@ -576,6 +577,175 @@ api.get('/sprint', async c => {
   }
 
   return c.json({ mode: modeRaw, questions });
+});
+
+function parseCardId(raw: string): number {
+  if (!/^\d{1,16}$/.test(raw)) throw new BadRequest();
+  const id = Number(raw);
+  if (!Number.isSafeInteger(id) || id <= 0) throw new BadRequest();
+  return id;
+}
+
+function parseTextPatch(raw: unknown): string {
+  if (typeof raw !== 'string') throw new BadRequest();
+  const s = raw.trim();
+  if (!s || s.length > 500) throw new BadRequest();
+  return s;
+}
+
+function parseBreakdownPatch(raw: unknown): BreakdownEntry[] | null {
+  if (raw === null) return null;
+  if (!Array.isArray(raw) || raw.length > 100) throw new BadRequest();
+  const out: BreakdownEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw new BadRequest();
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.w !== 'string') throw new BadRequest();
+    const w = rec.w.trim();
+    if (!w || w.length > 120) throw new BadRequest();
+    const entry: BreakdownEntry = { w };
+    for (const k of ['base', 'meaning', 'parts'] as const) {
+      if (rec[k] !== undefined && rec[k] !== null) {
+        if (typeof rec[k] !== 'string') throw new BadRequest();
+        const s = (rec[k] as string).trim();
+        if (s.length > 240) throw new BadRequest();
+        if (s) entry[k] = s;
+      }
+    }
+    out.push(entry);
+  }
+  return out.length ? out : null;
+}
+
+async function adjustMetaCounts(
+  db: D1Database,
+  opts: { totalDelta?: number; oldLevel?: string; newLevel?: string; oldType?: string; newType?: string },
+) {
+  const keys: string[] = [];
+  if (opts.totalDelta) keys.push('total');
+  if (opts.oldLevel !== opts.newLevel) keys.push('levels');
+  if (opts.oldType !== opts.newType) keys.push('types');
+  if (!keys.length) return;
+
+  const res = await db
+    .prepare(`SELECT key, value FROM meta WHERE key IN (${marks(keys.length)})`)
+    .bind(...keys)
+    .all<{ key: string; value: string }>();
+  const stmts: D1PreparedStatement[] = [];
+  for (const r of res.results) {
+    try {
+      const val = JSON.parse(r.value);
+      if (r.key === 'total' && typeof val === 'number' && opts.totalDelta) {
+        stmts.push(db.prepare("UPDATE meta SET value = ? WHERE key = 'total'").bind(JSON.stringify(Math.max(0, val + opts.totalDelta))));
+      } else if (r.key === 'levels' && val && typeof val === 'object' && !Array.isArray(val) && opts.oldLevel !== opts.newLevel) {
+        const rec = { ...(val as Record<string, number>) };
+        if (opts.oldLevel) rec[opts.oldLevel] = Math.max(0, (rec[opts.oldLevel] ?? 0) - 1);
+        if (opts.newLevel) rec[opts.newLevel] = (rec[opts.newLevel] ?? 0) + 1;
+        stmts.push(db.prepare("UPDATE meta SET value = ? WHERE key = 'levels'").bind(JSON.stringify(rec)));
+      } else if (r.key === 'types' && val && typeof val === 'object' && !Array.isArray(val) && opts.oldType !== opts.newType) {
+        const rec = { ...(val as Record<string, number>) };
+        if (opts.oldType) rec[opts.oldType] = Math.max(0, (rec[opts.oldType] ?? 0) - 1);
+        if (opts.newType) rec[opts.newType] = (rec[opts.newType] ?? 0) + 1;
+        stmts.push(db.prepare("UPDATE meta SET value = ? WHERE key = 'types'").bind(JSON.stringify(rec)));
+      }
+    } catch { /* ignore malformed meta */ }
+  }
+  if (stmts.length) await db.batch(stmts);
+}
+
+api.patch('/cards/:id', async c => {
+  const id = parseCardId(c.req.param('id'));
+  const body = await c.req.json<Record<string, unknown>>();
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new BadRequest();
+
+  const keys = ['tr', 'colloquial', 'literal', 'level', 'type', 'breakdown'] as const;
+  if (!keys.some(k => body[k] !== undefined)) throw new BadRequest();
+
+  const db = c.env.DB;
+  const existing = await db.prepare(`SELECT ${COLS} FROM sentences s WHERE s.id = ?`).bind(id).first<Row>();
+  if (!existing) return c.json({ error: 'not_found' }, 404);
+
+  const nextTr = body.tr !== undefined ? parseTextPatch(body.tr) : existing.tr;
+  const nextWords = pieces(nextTr).filter(p => p.word).length;
+  if (nextWords < 1) throw new BadRequest();
+  const nextColloquial = body.colloquial !== undefined ? parseTextPatch(body.colloquial) : existing.colloquial;
+  const nextLiteral = body.literal !== undefined ? parseTextPatch(body.literal) : existing.literal;
+
+  let nextLevel = existing.level;
+  if (body.level !== undefined) {
+    if (typeof body.level !== 'string' || !LEVELS.includes(body.level)) throw new BadRequest();
+    nextLevel = body.level;
+  }
+  let nextType = existing.type;
+  if (body.type !== undefined) {
+    if (typeof body.type !== 'string' || !TYPES.includes(body.type)) throw new BadRequest();
+    nextType = body.type;
+  }
+  const nextBd = body.breakdown !== undefined ? parseBreakdownPatch(body.breakdown) : breakdown(existing.breakdown);
+  const nextBdJson = nextBd ? JSON.stringify(nextBd) : null;
+
+  const eps = JSON.parse(existing.eps) as number[];
+  const minEp = eps.length ? Math.min(...eps) : 1;
+  const nextLen = (nextWords > 4 ? 1 : 0) + (nextWords > 9 ? 1 : 0);
+  const nextTags = detectGrammarTags(nextTr, nextBd);
+  const lemmas = extractLemmas(nextBd);
+  const rankMap = lemmas.length ? await loadRankMap(db, lemmas) : new Map<string, number>();
+
+  const stmts: D1PreparedStatement[] = [
+    db.prepare('UPDATE sentences SET tr = ?, literal = ?, colloquial = ?, level = ?, type = ?, words = ?, breakdown = ? WHERE id = ?')
+      .bind(nextTr, nextLiteral, nextColloquial, nextLevel, nextType, nextWords, nextBdJson, id),
+    db.prepare('DELETE FROM sentence_tags WHERE id = ?').bind(id),
+    ...nextTags.map(tag =>
+      db.prepare('INSERT INTO sentence_tags (tag, id, level, type, len, min_ep) VALUES (?, ?, ?, ?, ?, ?)')
+        .bind(tag, id, nextLevel, nextType, nextLen, minEp),
+    ),
+  ];
+
+  if (lemmas.length) {
+    let maxRank = 1;
+    let sumRank = 0;
+    for (const l of lemmas) {
+      const r = rankMap.get(l) ?? 999_999;
+      if (r > maxRank) maxRank = r;
+      sumRank += r;
+    }
+    const freqScore = Math.round((sumRank / lemmas.length) * (1 + lemmas.length * 0.25));
+    stmts.push(
+      db.prepare('INSERT OR REPLACE INTO sentence_vocab (id, lemmas, lemma_count, max_rank, freq_score) VALUES (?, ?, ?, ?, ?)')
+        .bind(id, JSON.stringify(lemmas), lemmas.length, maxRank, freqScore),
+    );
+  } else {
+    stmts.push(db.prepare('DELETE FROM sentence_vocab WHERE id = ?').bind(id));
+  }
+
+  await db.batch(stmts);
+  await adjustMetaCounts(db, { oldLevel: existing.level, newLevel: nextLevel, oldType: existing.type, newType: nextType });
+
+  const [updatedRow, knownSet] = await Promise.all([
+    db.prepare(`SELECT ${COLS}, r.due, r.interval, r.reps, r.last, sv.lemmas AS sv_lemmas
+      FROM sentences s
+      LEFT JOIN reviews r ON r.id = s.id
+      LEFT JOIN sentence_vocab sv ON sv.id = s.id
+      WHERE s.id = ?`).bind(id).first<Row>(),
+    loadKnownLemmas(db),
+  ]);
+  if (!updatedRow) return c.json({ error: 'not_found' }, 404);
+  return c.json({ card: card(updatedRow, knownSet) });
+});
+
+api.delete('/cards/:id', async c => {
+  const id = parseCardId(c.req.param('id'));
+  const db = c.env.DB;
+  const existing = await db.prepare('SELECT id, level, type FROM sentences WHERE id = ?').bind(id).first<{ id: number; level: string; type: string }>();
+  if (!existing) return c.json({ error: 'not_found' }, 404);
+
+  // Delete sentences first so reviews_after_delete never re-inserts into card_index.
+  await db.batch([
+    db.prepare('DELETE FROM sentences WHERE id = ?').bind(id),
+    db.prepare('DELETE FROM reviews WHERE id = ?').bind(id),
+  ]);
+  await adjustMetaCounts(db, { totalDelta: -1, oldLevel: existing.level, oldType: existing.type });
+  return c.json({ ok: true, id });
 });
 
 api.post('/chat', handleChat);

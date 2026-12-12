@@ -40,7 +40,19 @@ describe('smart i+1 scoring & ranking', () => {
       { id: 4, words: 2, lemmas: ['ev', 'su'], item: 'su-3' },
       { id: 5, words: 2, lemmas: ['ev', 'gitmek'], item: 'gitmek-1' },
     ], known, ranks, 4);
-    expect(ranked.map(r => r.item)).toEqual(['gitmek-1', 'su-1', 'su-2', 'rare']);
+    expect(ranked.map(r => r.item)).toEqual(['gitmek-1', 'su-1', 'rare', 'su-2']);
+  });
+
+
+  it('never places two i+1 cards for the same target lemma back-to-back when another lemma is available', () => {
+    const known = new Set(['ev']);
+    const ranked = rankSmartPool([
+      { id: 1, words: 2, lemmas: ['ev', 'gitmek'], item: 'g-1' },
+      { id: 2, words: 2, lemmas: ['ev', 'gitmek'], item: 'g-2' },
+      { id: 3, words: 2, lemmas: ['ev', 'su'], item: 's-1' },
+      { id: 4, words: 2, lemmas: ['ev', 'su'], item: 's-2' },
+    ], known, ranks, 4);
+    expect(ranked.map(r => r.item)).toEqual(['g-1', 's-1', 'g-2', 's-2']);
   });
 
   it('prefers multi-word sentences over 1-word cards for the same unknown lemma', () => {

@@ -86,9 +86,12 @@ export function rankSmartPool<T>(
     a.c.id - b.c.id,
   );
 
-  // Light batch diversity: avoid >2 i+1 cards teaching the exact same unknown lemma when other candidates exist.
+  // Round-robin diversity: pick 1 i+1 card per unique target unknown lemma first,
+  // then interleave a second wave avoiding adjacent same-lemma cards when possible.
   const picked: RankedSmart<T>[] = [];
-  const deferred: RankedSmart<T>[] = [];
+  const deferred: { entry: RankedSmart<T>; target: string }[] = [];
+  const bucket1Plus: RankedSmart<T>[] = [];
+  const seenPass1 = new Set<string>();
   const lemmaCap = new Map<string, number>();
 
   for (const { c, score } of scored) {
@@ -99,18 +102,47 @@ export function rankSmartPool<T>(
     };
     if (score.bucket === 0 && score.unknown.length === 1) {
       const target = score.unknown[0];
-      const seen = lemmaCap.get(target) ?? 0;
-      if (seen >= 2) {
-        deferred.push(entry);
-        continue;
+      if (!seenPass1.has(target)) {
+        seenPass1.add(target);
+        lemmaCap.set(target, 1);
+        picked.push(entry);
+        if (picked.length >= limit) return picked;
+      } else {
+        deferred.push({ entry, target });
       }
-      lemmaCap.set(target, seen + 1);
+    } else {
+      bucket1Plus.push(entry);
     }
-    picked.push(entry);
-    if (picked.length >= limit) break;
   }
 
-  for (const entry of deferred) {
+  const leftover: RankedSmart<T>[] = [];
+  let lastTarget = picked.length && picked[picked.length - 1].unknownLemmas.length === 1
+    ? picked[picked.length - 1].unknownLemmas[0]
+    : '';
+  const secondWave: { entry: RankedSmart<T>; target: string }[] = [];
+  for (const d of deferred) {
+    const seen = lemmaCap.get(d.target) ?? 0;
+    if (seen < 2) {
+      lemmaCap.set(d.target, seen + 1);
+      secondWave.push(d);
+    } else {
+      leftover.push(d.entry);
+    }
+  }
+  while (secondWave.length && picked.length < limit) {
+    let idx = secondWave.findIndex(d => d.target !== lastTarget);
+    if (idx < 0) idx = 0;
+    const [chosen] = secondWave.splice(idx, 1);
+    picked.push(chosen.entry);
+    lastTarget = chosen.target;
+  }
+
+  for (const entry of bucket1Plus) {
+    if (picked.length >= limit) break;
+    picked.push(entry);
+  }
+
+  for (const entry of leftover) {
     if (picked.length >= limit) break;
     picked.push(entry);
   }

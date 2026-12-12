@@ -184,7 +184,8 @@ export function createChatController(deps: ChatControllerDeps) {
       .filter(t => !t.error && t.content.trim().length > 0)
       .map(({ role, content }) => ({ role, content }));
 
-    abortCtrl = new AbortController();
+    const myCtrl = new AbortController();
+    abortCtrl = myCtrl;
     const replyTurn = turns[turns.length - 1];
     const renderLatest = () => {
       const assistantEls = messagesEl.querySelectorAll<HTMLElement>('.chat-assistant');
@@ -221,7 +222,7 @@ export function createChatController(deps: ChatControllerDeps) {
 
       while (true) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done || abortCtrl !== myCtrl) break;
         buf += decoder.decode(value, { stream: true });
         let nl = buf.indexOf('\n');
         while (nl !== -1) {
@@ -240,11 +241,12 @@ export function createChatController(deps: ChatControllerDeps) {
           } catch { /* ignore partial frame */ }
         }
       }
-      if (!replyTurn.content.trim()) {
+      if (abortCtrl === myCtrl && !replyTurn.content.trim()) {
         replyTurn.content = 'No response returned.';
         replyTurn.error = true;
       }
     } catch (err) {
+      if (abortCtrl !== myCtrl) return;
       if ((err as { name?: string })?.name === 'AbortError') {
         if (!replyTurn.content.trim()) turns.splice(-1, 1);
       } else {
@@ -252,19 +254,28 @@ export function createChatController(deps: ChatControllerDeps) {
         replyTurn.error = true;
       }
     } finally {
-      streaming = false;
-      abortCtrl = null;
-      renderMessages();
+      if (abortCtrl === myCtrl) {
+        streaming = false;
+        abortCtrl = null;
+        renderMessages();
+      }
     }
   };
 
-  newBtn.addEventListener('click', () => {
-    abortCtrl?.abort();
+  const reset = (opts?: { focus?: boolean }) => {
+    if (!turns.length && !streaming) return;
+    const prevCtrl = abortCtrl;
+    abortCtrl = null;
     streaming = false;
     turns = [];
+    prevCtrl?.abort();
     renderMessages();
-    try { inputEl.focus({ preventScroll: true }); } catch { inputEl.focus(); }
-  });
+    if (opts?.focus) {
+      try { inputEl.focus({ preventScroll: true }); } catch { inputEl.focus(); }
+    }
+  };
+
+  newBtn.addEventListener('click', () => reset({ focus: true }));
 
   closeBtn.addEventListener('click', () => setOpen(false));
 
@@ -304,6 +315,7 @@ export function createChatController(deps: ChatControllerDeps) {
     close() { setOpen(false); },
     toggle() { setOpen(!isOpen); },
     isOpen: () => isOpen,
+    reset(opts?: { focus?: boolean }) { reset(opts); },
     ask(prompt: string) {
       setOpen(true);
       void sendPrompt(prompt);
