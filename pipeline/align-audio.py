@@ -17,6 +17,7 @@ import os
 import re
 import subprocess
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any
 
 SAMPLE_RATE = 16_000
@@ -166,8 +167,13 @@ def compute_cue_window(
     return win_start, win_end
 
 
-def build_spans(cues: list[dict[str, Any]], audio_ms: int) -> list[dict[str, Any]]:
-    """Pack nearby padded cues into <=15s audio spans for batched GPU inference."""
+def build_spans(
+    cues: list[dict[str, Any]],
+    audio_ms: int,
+    max_gap_ms: int = SPAN_MAX_GAP_MS,
+    max_span_ms: int = SPAN_MAX_MS,
+) -> list[dict[str, Any]]:
+    """Pack nearby padded cues into <=max_span_ms audio spans for batched GPU inference."""
     if not cues or audio_ms <= 0:
         return []
     spans: list[dict[str, Any]] = []
@@ -178,7 +184,7 @@ def build_spans(cues: list[dict[str, Any]], audio_ms: int) -> list[dict[str, Any
             cur = spans[-1]
             cand_start = min(cur["startMs"], pad_start)
             cand_end = max(cur["endMs"], pad_end)
-            if (cand_end - cand_start <= SPAN_MAX_MS) and (pad_start - cur["endMs"] <= SPAN_MAX_GAP_MS):
+            if (cand_end - cand_start <= max_span_ms) and (pad_start - cur["endMs"] <= max_gap_ms):
                 cur["startMs"] = cand_start
                 cur["endMs"] = cand_end
                 cur["cues"].append(cue)
@@ -439,11 +445,13 @@ def compute_span_emissions(
         else:
             outlier_indices.append((idx, s0, s1))
 
+    standard_indices.sort(key=lambda t: t[2] - t[1])
     use_lengths = True
     for b0 in range(0, len(standard_indices), BATCH_SIZE):
         batch_meta = standard_indices[b0 : b0 + BATCH_SIZE]
         bs = len(batch_meta)
-        batch_buf = torch_mod.zeros((bs, SPAN_SAMPLES), dtype=torch_mod.float32)
+        batch_samples = max(s1 - s0 for _, s0, s1 in batch_meta)
+        batch_buf = torch_mod.zeros((bs, batch_samples), dtype=torch_mod.float32)
         lengths = torch_mod.zeros((bs,), dtype=torch_mod.int32)
         raw_lens: list[int] = []
         for k, (_, s0, s1) in enumerate(batch_meta):
@@ -469,7 +477,7 @@ def compute_span_emissions(
             valid_frames = (
                 int(out_lens_list[k])
                 if out_lens_list is not None
-                else max(1, round(total_frames * (raw_lens[k] / float(SPAN_SAMPLES))))
+                else max(1, round(total_frames * (raw_lens[k] / float(batch_samples))))
             )
             valid_frames = max(1, min(total_frames, valid_frames))
             emissions[span_idx] = _finalize_emission(out[k, :valid_frames], torch_mod)
@@ -634,15 +642,10 @@ def align_episodes(manifest_path: str, refine_existing: bool = False) -> None:
             flush=True,
         )
 
-    for entry in episodes:
-        t0 = time.monotonic()
+    def prepare_plan(entry: dict[str, Any]) -> dict[str, Any]:
         ep = int(entry["ep"])
-        audio_path = str(entry["audioPath"])
-        r2_key = str(entry.get("r2Key", f"audio/ep{ep:03d}.m4a"))
         input_path = str(entry["inputPath"])
         output_path = str(entry["outputPath"])
-        delete_audio = bool(entry.get("deleteAudioAfter", True))
-
         in_data = json.loads(open(input_path, encoding="utf-8").read())
         items: list[dict[str, Any]] = in_data["items"]
         cues = group_into_cues(items)
@@ -652,8 +655,8 @@ def align_episodes(manifest_path: str, refine_existing: bool = False) -> None:
             ex_data = json.loads(open(output_path, encoding="utf-8").read())
             existing_by_idx = {int(r["idx"]): r for r in ex_data.get("items", [])}
 
-        # Identify which cues need acoustic alignment vs can be reused directly.
         clean_flags: list[bool] = [False] * len(cues)
+        skip_gpu_srt: list[bool] = [False] * len(cues)
         if refine_existing and existing_by_idx:
             prev_aligned_end: int | None = None
             for i, cue in enumerate(cues):
@@ -665,105 +668,180 @@ def align_episodes(manifest_path: str, refine_existing: bool = False) -> None:
                     last_item = existing_by_idx[int(cue["items"][-1]["idx"])]
                     prev_aligned_end = int(last_item["endMs"])
                 else:
+                    if len(cue["items"]) == 1:
+                        it0 = cue["items"][0]
+                        ex0 = existing_by_idx.get(int(it0["idx"]))
+                        if (
+                            ex0 is not None
+                            and int(ex0.get("id", -1)) == int(it0["id"])
+                            and (ex0.get("source") != "aligned" or float(ex0.get("score", 0.0)) < min_required_score(it0["tr"]))
+                        ):
+                            skip_gpu_srt[i] = True
                     prev_aligned_end = int(cue["endMs"])
 
-        # Also include clean cues immediately after a dirty cue (within pad range) in spans in case
-        # the re-aligned previous cue shifts into them and forces a re-align during the chronological pass.
         need_span_cues: list[tuple[int, dict[str, Any]]] = []
         for i, cue in enumerate(cues):
-            if not clean_flags[i]:
+            if not clean_flags[i] and not skip_gpu_srt[i]:
                 need_span_cues.append((i, cue))
-            elif i > 0 and not clean_flags[i - 1] and int(cue["startMs"]) - int(cues[i - 1]["endMs"]) <= MAX_PAD_AFTER_MS + 100:
-                need_span_cues.append((i, cue))
-
-        cue_span_map: dict[int, tuple[int, int, Any]] = {}
-        audio_ms = 0
-        if need_span_cues:
-            ensure_model()
-            ensure_audio_downloaded(audio_path, r2_key)
-            pcm = decode_audio_pcm_f32(audio_path)
-            waveform = torch_mod.frombuffer(bytearray(pcm), dtype=torch_mod.float32)
-            audio_ms = round(float(waveform.shape[0]) / SAMPLE_RATE * 1000.0)
-
-            span_cues_only = [c for _, c in need_span_cues]
-            spans = build_spans(span_cues_only, audio_ms)
-            emissions = compute_span_emissions(spans, waveform, wav2vec_model, device, torch_mod)
-            cue_obj_to_idx = {id(c): i for i, c in need_span_cues}
-            for sp, sp_em in zip(spans, emissions):
-                for c in sp["cues"]:
-                    cue_span_map[cue_obj_to_idx[id(c)]] = (int(sp["startMs"]), int(sp["endMs"]), sp_em)
-
-        final_items: list[dict[str, Any]] = []
-        prev_aligned_end_final: int | None = None
-        reused_cues = 0
-        realigned_cues = 0
-
-        for i, cue in enumerate(cues):
-            prev_cue = cues[i - 1] if i > 0 else None
-            next_cue = cues[i + 1] if i + 1 < len(cues) else None
-            if clean_flags[i] and is_existing_cue_clean(
-                cue, prev_cue, next_cue, prev_aligned_end_final, existing_by_idx, audio_ms or None
+            elif (
+                clean_flags[i]
+                and i > 0
+                and not clean_flags[i - 1]
+                and not skip_gpu_srt[i - 1]
+                and int(cue["startMs"]) - int(cues[i - 1]["endMs"]) <= MAX_PAD_AFTER_MS + 100
             ):
-                reused_cues += 1
-                reused = [existing_by_idx[int(it["idx"])] for it in cue["items"]]
-                final_items.extend(reused)
-                last_aligned = [r for r in reused if r["source"] == "aligned"]
-                if last_aligned:
-                    prev_aligned_end_final = max(int(r["endMs"]) for r in last_aligned)
-                continue
+                need_span_cues.append((i, cue))
 
-            realigned_cues += 1
-            win_start, win_end = compute_cue_window(cue, prev_cue, next_cue, prev_aligned_end_final, audio_ms or None)
-            span_entry = cue_span_map.get(i)
-            raw_by_idx: dict[int, dict[str, Any]] = {}
-            if span_entry is not None:
-                sp_s, sp_e, sp_em = span_entry
-                raw_by_idx = align_cue_from_emission(
-                    cue, sp_s, sp_e, sp_em, tokenizer, aligner, win_start, win_end
-                )
-            finalized = validate_and_finalize_cue(cue["items"], raw_by_idx, win_start, win_end)
-            final_items.extend(finalized)
-            last_aligned = [r for r in finalized if r["source"] == "aligned"]
-            if last_aligned:
-                prev_aligned_end_final = max(int(r["endMs"]) for r in last_aligned)
-
-        final_items.sort(key=lambda r: r["idx"])
-
-        aligned_count = sum(1 for r in final_items if r["source"] == "aligned")
-        prop_count = sum(1 for r in final_items if r["source"] == "proportional")
-        srt_count = sum(1 for r in final_items if r["source"] == "srt")
-        scores = [r["score"] for r in final_items if r["source"] == "aligned"]
-        avg_score = round(sum(scores) / len(scores), 4) if scores else 0.0
-        elapsed = round(time.monotonic() - t0, 2)
-
-        os.makedirs(os.path.dirname(output_path), exist_ok=True)
-        tmp_out = f"{output_path}.tmp"
-        payload = {
+        return {
             "ep": ep,
-            "stats": {
-                "total": len(final_items),
-                "aligned": aligned_count,
-                "proportional": prop_count,
-                "srt": srt_count,
-                "avgScore": avg_score,
-                "elapsedSec": elapsed,
-            },
-            "items": final_items,
+            "audio_path": str(entry["audioPath"]),
+            "r2_key": str(entry.get("r2Key", f"audio/ep{ep:03d}.m4a")),
+            "output_path": output_path,
+            "delete_audio": bool(entry.get("deleteAudioAfter", True)),
+            "cues": cues,
+            "existing_by_idx": existing_by_idx,
+            "clean_flags": clean_flags,
+            "skip_gpu_srt": skip_gpu_srt,
+            "need_span_cues": need_span_cues,
         }
-        with open(tmp_out, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False)
-        os.replace(tmp_out, output_path)
 
+    def fetch_and_decode(audio_path: str, r2_key: str, delete_audio: bool) -> bytes:
+        ensure_audio_downloaded(audio_path, r2_key)
+        pcm = decode_audio_pcm_f32(audio_path)
         if delete_audio and os.path.exists(audio_path):
             os.remove(audio_path)
+        return pcm
 
-        pct = (aligned_count / len(final_items) * 100.0) if final_items else 100.0
-        extra = f", reused={reused_cues}/{len(cues)}" if refine_existing else ""
-        print(
-            f"ep {ep:03d}: {aligned_count}/{len(final_items)} aligned ({pct:.1f}%), "
-            f"prop={prop_count}, srt={srt_count}, avgScore={avg_score:.3f}{extra}, {elapsed:.1f}s",
-            flush=True,
-        )
+    plans = [prepare_plan(entry) for entry in episodes]
+    if any(p["need_span_cues"] for p in plans):
+        ensure_model()
+
+    with ThreadPoolExecutor(max_workers=1) as io_pool:
+        prefetch_future: Future[bytes] | None = None
+        if plans and plans[0]["need_span_cues"]:
+            p0 = plans[0]
+            prefetch_future = io_pool.submit(fetch_and_decode, p0["audio_path"], p0["r2_key"], p0["delete_audio"])
+
+        for idx_p, plan in enumerate(plans):
+            t0 = time.monotonic()
+            ep = plan["ep"]
+            cues = plan["cues"]
+            existing_by_idx = plan["existing_by_idx"]
+            clean_flags = plan["clean_flags"]
+            skip_gpu_srt = plan["skip_gpu_srt"]
+            need_span_cues = plan["need_span_cues"]
+
+            cur_future = prefetch_future
+            prefetch_future = None
+            if idx_p + 1 < len(plans) and plans[idx_p + 1]["need_span_cues"]:
+                pn = plans[idx_p + 1]
+                prefetch_future = io_pool.submit(fetch_and_decode, pn["audio_path"], pn["r2_key"], pn["delete_audio"])
+
+            cue_span_map: dict[int, tuple[int, int, Any]] = {}
+            audio_ms = 0
+            if need_span_cues:
+                assert cur_future is not None
+                pcm = cur_future.result()
+                waveform = torch_mod.frombuffer(bytearray(pcm), dtype=torch_mod.float32)
+                audio_ms = round(float(waveform.shape[0]) / SAMPLE_RATE * 1000.0)
+
+                span_cues_only = [c for _, c in need_span_cues]
+                spans = (
+                    build_spans(span_cues_only, audio_ms, max_gap_ms=800, max_span_ms=10_000)
+                    if refine_existing
+                    else build_spans(span_cues_only, audio_ms)
+                )
+                emissions = compute_span_emissions(spans, waveform, wav2vec_model, device, torch_mod)
+                cue_obj_to_idx = {id(c): i for i, c in need_span_cues}
+                for sp, sp_em in zip(spans, emissions):
+                    for c in sp["cues"]:
+                        cue_span_map[cue_obj_to_idx[id(c)]] = (int(sp["startMs"]), int(sp["endMs"]), sp_em)
+
+            final_items: list[dict[str, Any]] = []
+            prev_aligned_end_final: int | None = None
+            reused_cues = 0
+            skipped_cues = 0
+
+            for i, cue in enumerate(cues):
+                prev_cue = cues[i - 1] if i > 0 else None
+                next_cue = cues[i + 1] if i + 1 < len(cues) else None
+                if clean_flags[i] and is_existing_cue_clean(
+                    cue, prev_cue, next_cue, prev_aligned_end_final, existing_by_idx, audio_ms or None
+                ):
+                    reused_cues += 1
+                    reused = [existing_by_idx[int(it["idx"])] for it in cue["items"]]
+                    final_items.extend(reused)
+                    last_aligned = [r for r in reused if r["source"] == "aligned"]
+                    if last_aligned:
+                        prev_aligned_end_final = max(int(r["endMs"]) for r in last_aligned)
+                    continue
+
+                if skip_gpu_srt[i]:
+                    skipped_cues += 1
+                    it0 = cue["items"][0]
+                    ex0 = existing_by_idx[int(it0["idx"])]
+                    final_items.append({
+                        "idx": int(it0["idx"]),
+                        "id": int(it0["id"]),
+                        "tr": it0["tr"],
+                        "cueStartMs": int(cue["startMs"]),
+                        "cueEndMs": int(cue["endMs"]),
+                        "startMs": int(cue["startMs"]),
+                        "endMs": int(cue["endMs"]),
+                        "score": round(float(ex0.get("score", 0.0)), 4),
+                        "source": "srt",
+                    })
+                    continue
+
+                win_start, win_end = compute_cue_window(cue, prev_cue, next_cue, prev_aligned_end_final, audio_ms or None)
+                span_entry = cue_span_map.get(i)
+                raw_by_idx: dict[int, dict[str, Any]] = {}
+                if span_entry is not None:
+                    sp_s, sp_e, sp_em = span_entry
+                    raw_by_idx = align_cue_from_emission(
+                        cue, sp_s, sp_e, sp_em, tokenizer, aligner, win_start, win_end
+                    )
+                finalized = validate_and_finalize_cue(cue["items"], raw_by_idx, win_start, win_end)
+                final_items.extend(finalized)
+                last_aligned = [r for r in finalized if r["source"] == "aligned"]
+                if last_aligned:
+                    prev_aligned_end_final = max(int(r["endMs"]) for r in last_aligned)
+
+            final_items.sort(key=lambda r: r["idx"])
+
+            aligned_count = sum(1 for r in final_items if r["source"] == "aligned")
+            prop_count = sum(1 for r in final_items if r["source"] == "proportional")
+            srt_count = sum(1 for r in final_items if r["source"] == "srt")
+            scores = [r["score"] for r in final_items if r["source"] == "aligned"]
+            avg_score = round(sum(scores) / len(scores), 4) if scores else 0.0
+            elapsed = round(time.monotonic() - t0, 2)
+
+            output_path = plan["output_path"]
+            os.makedirs(os.path.dirname(output_path), exist_ok=True)
+            tmp_out = f"{output_path}.tmp"
+            payload = {
+                "ep": ep,
+                "stats": {
+                    "total": len(final_items),
+                    "aligned": aligned_count,
+                    "proportional": prop_count,
+                    "srt": srt_count,
+                    "avgScore": avg_score,
+                    "elapsedSec": elapsed,
+                },
+                "items": final_items,
+            }
+            with open(tmp_out, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False)
+            os.replace(tmp_out, output_path)
+
+            pct = (aligned_count / len(final_items) * 100.0) if final_items else 100.0
+            extra = f", reused={reused_cues}/{len(cues)}, skipSrt={skipped_cues}" if refine_existing else ""
+            print(
+                f"ep {ep:03d}: {aligned_count}/{len(final_items)} aligned ({pct:.1f}%), "
+                f"prop={prop_count}, srt={srt_count}, avgScore={avg_score:.3f}{extra}, {elapsed:.1f}s",
+                flush=True,
+            )
 
 
 def run_self_test() -> None:
