@@ -25,6 +25,7 @@
     "src/media-player.ts",
     "src/episodes-ui.ts",
     "src/chat-ui.ts",
-    "src/sprint-ui.ts"
+    "src/sprint-ui.ts",
+    "tests/chat-ui.test.ts"
   ]
 }

@@ -469,3 +469,105 @@ describe('smart i+1 ordering, known lemmas, episode reader, and sprint', () => {
     expect(sprint.questions[0].choices).toHaveLength(2);
   });
 });
+
+
+describe('card edit and delete endpoints', () => {
+  it('PATCH /api/cards/:id updates card fields, words, breakdown, indexes, tags, vocab, and meta', async () => {
+    await db.batch([
+      db.prepare("INSERT INTO meta (key, value) VALUES ('types', ?)").bind(JSON.stringify({ statement: 3, question: 1, imperative: 1, interjection: 1 })),
+      db.prepare("INSERT INTO lemma_freq VALUES ('gelmek', 3, 250)"),
+      db.prepare("INSERT INTO sentence_tags VALUES ('present-iyor', 1, 'A1', 'statement', 0, 3)"),
+      db.prepare("INSERT INTO sentence_vocab VALUES (1, ?, 2, 5, 10)").bind(JSON.stringify(['su', 'istemek'])),
+    ]);
+
+    const res = await call('/api/cards/1', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tr: 'Ben şimdi eve geliyorum.',
+        colloquial: 'I am coming home now.',
+        literal: 'I now home-to come-am.',
+        level: 'A2',
+        type: 'question',
+        breakdown: [
+          { w: 'Ben', base: 'ben', meaning: 'I' },
+          { w: 'şimdi', base: 'şimdi', meaning: 'now' },
+          { w: 'eve', base: 'ev', meaning: 'to home', parts: 'ev + -e (to)' },
+          { w: 'geliyorum', base: 'gelmek', meaning: 'I am coming', parts: 'gel- + -iyor + -um' },
+        ],
+      }),
+    });
+    expect(res.status).toBe(200);
+    const body = await res.json() as any;
+    expect(body.card.tr).toBe('Ben şimdi eve geliyorum.');
+    expect(body.card.words).toBe(4);
+    expect(body.card.level).toBe('A2');
+    expect(body.card.type).toBe('question');
+    expect(body.card.breakdown).toHaveLength(4);
+    expect(body.card.tags).toContain('present-iyor');
+    expect(body.card.tags).toContain('to-e');
+
+    const row = await db.prepare('SELECT tr, level, type, words FROM sentences WHERE id = 1').first<any>();
+    expect(row).toEqual({ tr: 'Ben şimdi eve geliyorum.', level: 'A2', type: 'question', words: 4 });
+
+    const idxRows = await db.prepare('SELECT ep, level, type FROM card_index WHERE id = 1').all<any>();
+    expect(idxRows.results).toEqual([
+      { ep: 0, level: 'A2', type: 'question' },
+      { ep: 3, level: 'A2', type: 'question' },
+    ]);
+
+    const tagRows = await db.prepare('SELECT tag, level, type FROM sentence_tags WHERE id = 1').all<any>();
+    expect(tagRows.results.map((r: any) => r.tag).sort()).toEqual(['present-iyor', 'to-e']);
+    expect(tagRows.results.every((r: any) => r.level === 'A2' && r.type === 'question')).toBe(true);
+
+    const vocab = await db.prepare('SELECT lemmas, lemma_count FROM sentence_vocab WHERE id = 1').first<any>();
+    expect(JSON.parse(vocab.lemmas)).toEqual(['ben', 'şimdi', 'ev', 'gelmek']);
+    expect(vocab.lemma_count).toBe(4);
+
+    const metaRows = await db.prepare("SELECT key, value FROM meta WHERE key IN ('levels', 'types')").all<{ key: string; value: string }>();
+    const metaMap = Object.fromEntries(metaRows.results.map(r => [r.key, JSON.parse(r.value)]));
+    expect(metaMap.levels).toEqual({ A1: 2, A2: 2, B1: 1 });
+    expect(metaMap.types.statement).toBe(2);
+    expect(metaMap.types.question).toBe(2);
+
+    expect((await call('/api/cards/1', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ level: 'Z9' }) })).status).toBe(400);
+    expect((await call('/api/cards/1', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tr: '   ' }) })).status).toBe(400);
+    expect((await call('/api/cards/999999', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tr: 'Test.' }) })).status).toBe(404);
+  });
+
+  it('DELETE /api/cards/:id removes reviewed and unreviewed cards cleanly across all tables and meta', async () => {
+    await db.batch([
+      db.prepare("INSERT INTO meta (key, value) VALUES ('types', ?)").bind(JSON.stringify({ statement: 2, question: 1, imperative: 1, interjection: 1 })),
+      db.prepare("INSERT INTO sentence_tags VALUES ('to-e', 2, 'A1', 'question', 0, 3)"),
+      db.prepare("INSERT INTO sentence_vocab VALUES (2, ?, 2, 5, 10)").bind(JSON.stringify(['nere', 'gitmek'])),
+      db.prepare('INSERT INTO episode_lines VALUES (3, 1000, 2000, 2), (70, 3000, 4000, 2)'),
+    ]);
+    await post({ id: 2, result: 'known' });
+
+    const delReviewed = await call('/api/cards/2', { method: 'DELETE' });
+    expect(delReviewed.status).toBe(200);
+    expect(await delReviewed.json()).toEqual({ ok: true, id: 2 });
+
+    expect(await db.prepare('SELECT COUNT(*) AS n FROM sentences WHERE id = 2').first()).toEqual({ n: 0 });
+    expect(await db.prepare('SELECT COUNT(*) AS n FROM reviews WHERE id = 2').first()).toEqual({ n: 0 });
+    expect(await db.prepare('SELECT COUNT(*) AS n FROM card_index WHERE id = 2').first()).toEqual({ n: 0 });
+    expect(await db.prepare('SELECT COUNT(*) AS n FROM sentence_tags WHERE id = 2').first()).toEqual({ n: 0 });
+    expect(await db.prepare('SELECT COUNT(*) AS n FROM sentence_vocab WHERE id = 2').first()).toEqual({ n: 0 });
+    expect(await db.prepare('SELECT COUNT(*) AS n FROM episode_lines WHERE id = 2').first()).toEqual({ n: 0 });
+
+    const delUnreviewed = await call('/api/cards/1', { method: 'DELETE' });
+    expect(delUnreviewed.status).toBe(200);
+
+    const counts = await db.prepare('SELECT COALESCE(SUM(n), 0) AS n FROM card_counts WHERE ep = 0').first();
+    const sents = await db.prepare('SELECT COUNT(*) AS n FROM sentences').first();
+    expect(counts).toEqual(sents);
+
+    const metaRows = await db.prepare("SELECT key, value FROM meta WHERE key IN ('total', 'levels', 'types')").all<{ key: string; value: string }>();
+    const metaMap = Object.fromEntries(metaRows.results.map(r => [r.key, JSON.parse(r.value)]));
+    expect(metaMap.total).toBe(3);
+    expect(metaMap.levels).toEqual({ A1: 1, A2: 1, B1: 1 });
+    expect(metaMap.types).toEqual({ statement: 1, question: 0, imperative: 1, interjection: 1 });
+
+    expect((await call('/api/cards/2', { method: 'DELETE' })).status).toBe(404);
+  });
+});

@@ -76,12 +76,12 @@ describe('forced audio alignment pipeline helpers', () => {
 
       const multiEp = applyAlignedOcc(102, [[55, 1608475, 1612235], [12, 42000, 44000]], overrides);
       expect(multiEp.changed).toBe(true);
-      expect(multiEp.occ).toEqual([[55, 1611500, 1612210], [12, 42000, 44000]]);
+      expect(multiEp.occ).toEqual([[55, 1611500, 1612210, 71], [12, 42000, 44000]]);
 
       // Two occurrences mapping to the same (ep, startMs) deduplicate cleanly
       const deduped = applyAlignedOcc(102, [[55, 1608475, 1612235], [55, 1611500, 1612210]], overrides);
       expect(deduped.changed).toBe(true);
-      expect(deduped.occ).toEqual([[55, 1611500, 1612210]]);
+      expect(deduped.occ).toEqual([[55, 1611500, 1612210, 71]]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -101,8 +101,8 @@ describe('forced audio alignment pipeline helpers', () => {
       expect(files.length).toBe(3);
 
       const sentSql = readFileSync(files[0], 'utf8');
-      expect(sentSql).toContain("UPDATE sentences SET occ = '[[55,1608520,1611420]]' WHERE id = 101;");
-      expect(sentSql).toContain("UPDATE sentences SET occ = '[[55,1611500,1612210],[12,42000,44000]]' WHERE id = 102;");
+      expect(sentSql).toContain("UPDATE sentences SET occ = '[[55,1608520,1611420,75]]' WHERE id = 101;");
+      expect(sentSql).toContain("UPDATE sentences SET occ = '[[55,1611500,1612210,71],[12,42000,44000]]' WHERE id = 102;");
       expect(sentSql).not.toContain('id = 103');
 
       const clearSql = readFileSync(files[1], 'utf8');

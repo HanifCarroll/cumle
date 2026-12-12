@@ -42,18 +42,24 @@ export type ClipPlayerOptions = {
   fetcher?: (url: string) => Promise<unknown>;
 };
 
+export type OccTuple = [number, number, number] | [number, number, number, number];
+
+export function isVerifiedOcc(o: OccTuple): boolean {
+  return o.length < 4 || o[3] !== 0;
+}
+
 export function pickOcc(
-  occ: [number, number, number][],
+  occ: OccTuple[],
   media: MediaMeta | null,
   preferredEp?: number,
-): [number, number, number] | null {
+): OccTuple | null {
   if (!occ.length || !media?.episodes?.length) return null;
   const set = new Set(media.episodes);
   if (preferredEp != null) {
-    const pref = occ.find(o => o[0] === preferredEp && set.has(o[0]));
+    const pref = occ.find(o => o[0] === preferredEp && set.has(o[0]) && isVerifiedOcc(o));
     if (pref) return pref;
   }
-  return occ.find(o => set.has(o[0])) ?? null;
+  return occ.find(o => set.has(o[0]) && isVerifiedOcc(o)) ?? null;
 }
 
 const fmtSec = (sec: number) => {
@@ -61,7 +67,7 @@ const fmtSec = (sec: number) => {
   return `${m}:${String(s).padStart(2, '0')}`;
 };
 
-export function spriteFrame(occ: [number, number, number], media: MediaMeta): SpriteFrame {
+export function spriteFrame(occ: OccTuple, media: MediaMeta): SpriteFrame {
   const midSec = Math.max(0, (occ[1] + occ[2]) / 2000);
   const interval = Math.max(1, media.intervalSec || 4);
   const cols = Math.max(1, media.cols || 10);

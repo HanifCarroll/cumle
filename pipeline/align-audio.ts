@@ -1,7 +1,7 @@
 // Prepares per-episode subtitle transcripts and runs MMS_FA forced audio alignment via uv + PyTorch.
 // Usage:
 //   bun pipeline/align-audio.ts --episodes 55 [--data data] [--force] [--keep-audio]
-//   bun pipeline/align-audio.ts --episodes 1-104 [--data data] [--force] [--keep-audio]
+//   bun pipeline/align-audio.ts --episodes 1-104 [--data data] [--force] [--refine-existing] [--keep-audio] [--work-dir /tmp/cumle-align]
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -56,6 +56,7 @@ async function main() {
 
   const dataDir = resolve(arg('--data') ?? 'data');
   const force = process.argv.includes('--force');
+  const refineExisting = process.argv.includes('--refine-existing');
   const keepAudio = process.argv.includes('--keep-audio');
   const fixesFile = join(dataDir, 'tr-fixes.json');
   if (!existsSync(fixesFile)) {
@@ -68,7 +69,7 @@ async function main() {
   const srts = discoverTrSrts(videoRoot);
 
   const alignedDir = join(dataDir, 'aligned');
-  const workDir = '/tmp/cumle-align';
+  const workDir = resolve(arg('--work-dir') ?? '/tmp/cumle-align');
   const inDir = join(workDir, 'in');
   const audioDir = join(workDir, 'audio');
   mkdirSync(alignedDir, { recursive: true });
@@ -87,7 +88,7 @@ async function main() {
   for (const ep of targetEps) {
     const pad = String(ep).padStart(3, '0');
     const outputPath = join(alignedDir, `ep${pad}.json`);
-    if (!force && existsSync(outputPath)) continue;
+    if (!force && !refineExisting && existsSync(outputPath)) continue;
 
     const srtPath = srts.get(ep);
     if (!srtPath) {
@@ -128,7 +129,7 @@ async function main() {
 
   const scriptPath = resolve(import.meta.dir, 'align-audio.py');
   const proc = Bun.spawnSync(
-    ['uv', 'run', '--python', '3.12', '--with', 'torch==2.8.0', '--with', 'torchaudio==2.8.0', scriptPath, '--manifest', manifestPath],
+    ['uv', 'run', '--python', '3.12', '--with', 'torch==2.8.0', '--with', 'torchaudio==2.8.0', scriptPath, '--manifest', manifestPath, ...(refineExisting ? ['--refine-existing'] : [])],
     {
       stdio: ['ignore', 'inherit', 'inherit'],
       env: { ...process.env, PYTHONWARNINGS: 'ignore' },

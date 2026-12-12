@@ -57,7 +57,7 @@ Input: every `NNN - … .tr.srt` under `~/Documents/Video/Leyla ile Mecnun/Seaso
 
 ```sql
 sentences(id INTEGER PRIMARY KEY, tr TEXT, literal TEXT, colloquial TEXT, level TEXT, type TEXT,
-  words INTEGER, n_occ INTEGER, eps TEXT /* JSON [episode,...] */, occ TEXT /* JSON [[episode,startMs,endMs],...] first 20 */,
+  words INTEGER, n_occ INTEGER, eps TEXT /* JSON [episode,...] */, occ TEXT /* JSON [[episode,startMs,endMs] or [episode,startMs,endMs,q],...] top 20 by verification/confidence */,
   breakdown TEXT /* JSON [{w,base,meaning,parts},...] one per word, or NULL */)
 reviews(id INTEGER PRIMARY KEY /* sentence id */, due INTEGER /* ms */, interval REAL /* days */, reps INTEGER, lapses INTEGER,
   last INTEGER /* ms of the last answer; also the review's version, so it always increases */)  -- index reviews_due(due)
@@ -111,3 +111,10 @@ The account is on Workers Paid, so D1 has no daily caps; rows read still matter 
 - **Episode Reader & Pre-Watch Prep (`episode_lines`):** Chronological subtitle view (`GET /api/episode/:ep`) with unknown-only inline glosses, inline audio, grammar chips, and a 20-card episode vocabulary prep deck (`GET /api/episode/:ep/prep`).
 - **Ending X-Ray & 60-Second Recognition Sprints (`src/xray.ts`, `src/sprint.ts`):** Inline Turkish root/ending highlighting (`X` key / button) and fast binary high-confusion grammar drills (`GET /api/sprint`, keys `1` / `2`).
 - **One-step reveal & URL state (2026-12-11):** Revealing a flashcard shows word-by-word meanings, grammar chips, natural English, and **Again / Know it** buttons in a single action (`Show answer`). Active view (`view`), filters (`tag`, `len`, `levels`, `types`, `ep`, `watched`, `sort`), `xray`, Episode Reader (`ep`, `gloss`), Pre-Watch Prep (`prep`), and open lesson (`lesson`) stay synced in URL query parameters (`src/url-state.ts`) with Back/Forward support.
+
+## Deduplication, audio quality gating, card editing, and chat reset (2026-12-12)
+
+- **Corpus deduplication (`src/dedupe.ts`, `pipeline/corpus-filter.ts`):** Canonical dedupe key folds punctuation, smart apostrophes, non-contrastive circumflexes (preserving minimal pairs like `hâlâ`/`hala` and `kâr`/`kar`), and enclitic-bonded word-order permutations (`Evden geliyorum.` / `Geliyorum evden.`), while preserving question/focus enclitic attachment (`Kalem mi kırıldı?` vs `Kalem kırıldı mı?`). Duplicate survivors are ranked by verified audio > occurrence count > alignment confidence > ID, and `pipeline/prune-low-quality.ts` migrates existing `reviews` rows onto survivors before pruning.
+- **Smart (`i+1`) diversity (`src/vocab.ts`):** `rankSmartPool` uses round-robin passes so back-to-back cards do not repeat the same target unknown lemma when other candidates exist.
+- **Neighbor-bounded forced alignment & verified audio playback (`pipeline/align-audio.py`, `src/media-player.ts`):** Alignment windows are clamped against neighboring cues and finalized `prev_aligned_end`, short utterances (`<= 8` letters) require `>= 0.35` score, speaking rates above `32 letters/sec` are rejected, and multi-sentence cues pick the highest-score monotonic subsequence. `sentences.occ` stores optional 4th element `q` (`0` = fallback/unverified, `1..100` = verified confidence), sorted verified-first before capping at 20. `pickOcc` only plays verified occurrences on flashcards and sprints.
+- **Card editing, card deletion, and Ask chat refresh (`src/api.ts`, `src/client.ts`, `src/chat-ui.ts`):** `PATCH /api/cards/:id` edits `tr`, `colloquial`, `literal`, `level`, `type`, and `breakdown` (refreshing `card_index`, `card_counts`, `sentence_tags`, `sentence_vocab`, and `meta`). `DELETE /api/cards/:id` removes the card and any review cleanly. Navigating to a new card automatically resets the Ask chat thread while keeping the drawer open.

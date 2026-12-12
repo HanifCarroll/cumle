@@ -1,18 +1,10 @@
 // Exports corpus lemma frequencies, sentence_vocab ranks, and episode_lines into D1 SQL chunks.
 // Usage: bun run pipeline/export-index.ts [--apply | --local] [--data data]
-import { Database } from 'bun:sqlite';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { BreakdownEntry } from '../src/grammar';
-import { isLowQualityCard } from '../src/card-quality';
 import { extractLemmas } from '../src/vocab';
+import { loadCorpusFilter } from './corpus-filter';
 import { applyAlignedOcc, loadAlignedOverrides } from './export-aligned';
-
-type RawSentence = {
-  id: number;
-  tr: string;
-  occ: [number, number, number][];
-};
 
 const CHUNK_ROWS = 12_000;
 const STMT_ROWS = 250;
@@ -62,32 +54,14 @@ export function exportIndex({ data = 'data', apply = false, local = false }: { d
     }
   }
 
-  const db = new Database(join(data, 'llm.sqlite'));
-  const uploadedIds = new Set((db.query('SELECT id FROM uploaded').all() as { id: number }[]).map(r => r.id));
-  const breakdowns = new Map((db.query('SELECT id, words FROM breakdowns').all() as { id: number; words: string }[]).map(r => [r.id, r.words]));
-  const resMeta = new Map((db.query('SELECT id, type, colloquial FROM results').all() as { id: number; type: string; colloquial: string }[]).map(r => [r.id, r]));
-
-  const sentences: RawSentence[] = readFileSync(join(data, 'sentences.jsonl'), 'utf8')
-    .trim()
-    .split('\n')
-    .filter(Boolean)
-    .map(l => JSON.parse(l));
-
+  const { keptSentences } = loadCorpusFilter(data);
   const docCount = new Map<string, number>();
   const sentenceLemmas = new Map<number, string[]>();
   const epLineSet = new Set<string>();
   const epLineVals: string[] = [];
   const { overrides } = loadAlignedOverrides(data);
 
-  for (const s of sentences) {
-    if (!uploadedIds.has(s.id)) continue;
-    let bd: BreakdownEntry[] | null = null;
-    const rawBd = breakdowns.get(s.id);
-    if (rawBd) {
-      try { bd = JSON.parse(rawBd) as BreakdownEntry[]; } catch { bd = null; }
-    }
-    const rm = resMeta.get(s.id);
-    if (rm && isLowQualityCard(s.tr, rm.type, rm.colloquial, bd)) continue;
+  for (const { sentence: s, bd } of keptSentences) {
     if (bd) {
       const lemmas = extractLemmas(bd);
       if (lemmas.length) {

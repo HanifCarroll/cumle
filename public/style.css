@@ -359,3 +359,30 @@ select { padding-right:2rem; text-overflow:ellipsis;
   body.chat-open { padding-right:23.5rem; }
   .chat-drawer { left:auto; top:0; right:0; bottom:0; width:23.5rem; height:auto; border-top:0; border-left:1px solid var(--line); border-radius:0; transform:translateX(100%); z-index:25; }
 }
+
+/* Card inline edit & delete */
+.edit-card-btn { border:1px solid var(--line); border-radius:999px; padding:.14rem .55rem; font-size:.76rem; color:var(--muted); transition:border-color .12s, color .12s, background .12s; }
+.edit-card-btn:hover, .edit-card-btn.on { border-color:rgba(229,172,121,.5); background:var(--accent-bg); color:var(--accent); }
+.card-edit { margin-top:1.1rem; display:grid; gap:.85rem; }
+.edit-field { display:grid; gap:.3rem; }
+.edit-field span { font-size:.72rem; font-weight:600; letter-spacing:.07em; text-transform:uppercase; color:var(--muted); }
+.edit-field textarea, .edit-field select, .edit-bd-row input { width:100%; background:var(--bg); border:1px solid var(--line); border-radius:.6rem; padding:.55rem .7rem; color:var(--fg); font:inherit; line-height:1.4; }
+.edit-field textarea[name="tr"] { font-family:var(--serif); font-size:1.12rem; }
+.edit-grid { display:grid; grid-template-columns:1fr 1fr; gap:.65rem; }
+.edit-bd { border:1px solid var(--line); border-radius:.75rem; padding:.65rem .8rem; background:var(--bg); }
+.edit-bd summary { cursor:pointer; font-size:.82rem; font-weight:600; color:var(--soft); user-select:none; }
+.edit-bd-list { margin-top:.65rem; display:grid; gap:.5rem; }
+.edit-bd-row { display:grid; grid-template-columns:1fr 1fr 1.2fr 1.5fr auto; gap:.35rem; align-items:center; }
+@media (max-width: 720px) {
+  .edit-bd-row { grid-template-columns:1fr 1fr; }
+  .edit-bd-del { grid-column:2; justify-self:end; }
+}
+.edit-bd-del { min-height:34px; padding:.2rem .55rem; }
+.edit-bd-add { justify-self:start; min-height:34px; padding:.3rem .7rem; font-size:.82rem; }
+.edit-bd-empty { font-size:.82rem; color:var(--muted); }
+.edit-error { color:var(--again); font-size:.86rem; }
+.edit-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.6rem; padding-top:.85rem; border-top:1px solid var(--line); }
+.edit-danger, .edit-save-group { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; }
+.edit-del-btn { border:1px solid rgba(208,120,108,.35); color:var(--again); border-radius:.6rem; padding:.45rem .85rem; min-height:40px; font-size:.86rem; }
+.edit-del-btn:hover { background:var(--again-bg); }
+.edit-del-confirm { background:var(--again-bg); color:var(--again); border:1px solid rgba(208,120,108,.55); border-radius:.6rem; padding:.45rem .85rem; min-height:40px; font-size:.86rem; font-weight:600; }

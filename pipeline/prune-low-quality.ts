@@ -1,16 +1,12 @@
-// Identifies and removes low-quality cards (fillers, repeated stutters, cut-off fragments, bare pronouns) from D1.
+// Identifies and removes low-quality and duplicate cards from D1 while migrating duplicate reviews to survivors.
 // Usage:
-//   bun pipeline/prune-low-quality.ts [--data data]           # dry run: write data/pruned-ids.json & data/prune-chunks/*.sql
-//   bun pipeline/prune-low-quality.ts [--data data] --apply   # delete flagged rows from remote D1, update meta, verify invariants
-import { Database } from 'bun:sqlite';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+//   bun pipeline/prune-low-quality.ts [--data data] [--incremental]          # dry run: write data/pruned-ids.json & data/prune-chunks/*.sql
+//   bun pipeline/prune-low-quality.ts [--data data] [--incremental] --apply  # apply to remote D1, update meta, verify invariants
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { lowQualityReason } from '../src/card-quality';
-import { detectGrammarTags, GRAMMAR_TAG_IDS, type BreakdownEntry } from '../src/grammar';
-import type { Sentence } from './plan';
+import { detectGrammarTags, GRAMMAR_TAG_IDS } from '../src/grammar';
+import { loadCorpusFilter } from './corpus-filter';
 import { lit } from './sql';
-
-type RawSentence = Sentence & { words: number };
 
 export type D1Exec = (args: string[]) => { exitCode: number; out: string };
 const wrangler: D1Exec = args => {
@@ -26,6 +22,7 @@ const wrangler: D1Exec = args => {
 const CHUNK_IDS = 1000;
 const STMT_IDS = 200;
 const SCAN_CHUNK_IDS = 4500;
+const MIGRATE_CHUNK_STMTS = 200;
 const PK_TABLES = ['sentences', 'reviews', 'sentence_vocab'] as const;
 
 export const DROP_SCAN_TRIGGERS_SQL = [
@@ -58,51 +55,40 @@ function writeScanPruneFiles(
   }
 }
 
-export function buildPruneSql(opts: { data?: string; log?: (s: string) => void } = {}) {
-  const { data = 'data', log = console.log } = opts;
-  const db = new Database(join(data, 'llm.sqlite'));
-  const results = new Map(
-    (db.query('SELECT id, level, type, colloquial FROM results').all() as { id: number; level: string; type: string; colloquial: string }[])
-      .map(r => [r.id, r]),
-  );
-  const uploadedIds = new Set((db.query('SELECT id FROM uploaded').all() as { id: number }[]).map(r => r.id));
-  const breakdowns = new Map(
-    (db.query('SELECT id, words FROM breakdowns').all() as { id: number; words: string }[])
-      .map(r => [r.id, r.words]),
-  );
+function readPreviousPrunedIds(data: string): Set<number> {
+  const path = join(data, 'pruned-ids.json');
+  if (!existsSync(path)) return new Set();
+  try {
+    const raw = JSON.parse(readFileSync(path, 'utf8')) as { ids?: unknown } | unknown[];
+    const ids = Array.isArray(raw) ? raw : Array.isArray(raw?.ids) ? raw.ids : [];
+    return new Set(ids.filter((x): x is number => typeof x === 'number'));
+  } catch {
+    return new Set();
+  }
+}
 
-  const all: RawSentence[] = readFileSync(join(data, 'sentences.jsonl'), 'utf8')
-    .trim()
-    .split('\n')
-    .filter(Boolean)
-    .map(l => JSON.parse(l));
+export function buildPruneSql(opts: { data?: string; incremental?: boolean; log?: (s: string) => void } = {}) {
+  const { data = 'data', incremental = false, log = console.log } = opts;
+  const previouslyPruned = incremental ? readPreviousPrunedIds(data) : new Set<number>();
 
-  const prunedIds: number[] = [];
-  const reasonCounts: Record<string, number> = {};
+  const {
+    keptSentences,
+    lowQualityReasonCounts,
+    duplicateMap,
+    prunedIdSet,
+  } = loadCorpusFilter(data);
+
+  const reasonCounts: Record<string, number> = { ...lowQualityReasonCounts };
+  if (duplicateMap.size > 0) reasonCounts.duplicate = duplicateMap.size;
+
   const levels: Record<string, number> = {};
   const types: Record<string, number> = {};
   const episodes: Record<number, number> = {};
   const tagCounts: Record<string, number> = Object.fromEntries(GRAMMAR_TAG_IDS.map(id => [id, 0]));
   let keptTotal = 0;
 
-  for (const s of all) {
-    if (!uploadedIds.has(s.id)) continue;
-    const res = results.get(s.id);
+  for (const { sentence: s, res, bd } of keptSentences) {
     if (!res) continue;
-
-    let bd: BreakdownEntry[] | null = null;
-    const rawBd = breakdowns.get(s.id);
-    if (rawBd) {
-      try { bd = JSON.parse(rawBd) as BreakdownEntry[]; } catch { bd = null; }
-    }
-
-    const r = lowQualityReason(s.tr, res.type, res.colloquial, bd);
-    if (r) {
-      prunedIds.push(s.id);
-      reasonCounts[r] = (reasonCounts[r] ?? 0) + 1;
-      continue;
-    }
-
     keptTotal++;
     levels[res.level] = (levels[res.level] ?? 0) + 1;
     types[res.type] = (types[res.type] ?? 0) + 1;
@@ -111,8 +97,15 @@ export function buildPruneSql(opts: { data?: string; log?: (s: string) => void }
     for (const tag of detectGrammarTags(s.tr, bd)) tagCounts[tag]++;
   }
 
-  prunedIds.sort((a, b) => a - b);
-  writeFileSync(join(data, 'pruned-ids.json'), JSON.stringify({ total: prunedIds.length, reasonCounts, ids: prunedIds }, null, 2));
+  const allPrunedIds = [...prunedIdSet].sort((a, b) => a - b);
+  writeFileSync(join(data, 'pruned-ids.json'), JSON.stringify({ total: allPrunedIds.length, reasonCounts, ids: allPrunedIds }, null, 2));
+
+  const prunedIds = incremental
+    ? allPrunedIds.filter(id => !previouslyPruned.has(id))
+    : allPrunedIds;
+  const migratePairs = [...duplicateMap.entries()]
+    .filter(([dupId]) => !incremental || !previouslyPruned.has(dupId))
+    .sort((a, b) => a[0] - b[0]);
 
   const epList = Object.entries(episodes).map(([e, n]) => [Number(e), n]).sort((a, b) => a[0] - b[0]);
   const metaUpdates: Record<string, unknown> = {
@@ -132,8 +125,20 @@ export function buildPruneSql(opts: { data?: string; log?: (s: string) => void }
   writeFileSync(restoreTriggersFile, CREATE_SCAN_TRIGGERS_SQL);
 
   const files: string[] = [];
+  if (migratePairs.length) {
+    for (let i = 0; i < migratePairs.length; i += MIGRATE_CHUNK_STMTS) {
+      const chunk = migratePairs.slice(i, i + MIGRATE_CHUNK_STMTS);
+      const stmts = chunk.map(([dupId, survivorId]) =>
+        `INSERT OR IGNORE INTO reviews (id, due, interval, reps, lapses, last) SELECT ${survivorId}, r.due, r.interval, r.reps, r.lapses, r.last FROM reviews r WHERE r.id = ${dupId} AND EXISTS (SELECT 1 FROM sentences s WHERE s.id = ${survivorId});`,
+      );
+      const file = join(outDir, `prune-${String(files.length).padStart(3, '0')}-migrate-reviews.sql`);
+      writeFileSync(file, stmts.join('\n') + '\n');
+      files.push(file);
+    }
+  }
+
   if (prunedIds.length) {
-    const dropFile = join(outDir, 'prune-000-drop-triggers.sql');
+    const dropFile = join(outDir, `prune-${String(files.length).padStart(3, '0')}-drop-triggers.sql`);
     writeFileSync(dropFile, DROP_SCAN_TRIGGERS_SQL);
     files.push(dropFile);
 
@@ -163,14 +168,14 @@ export function buildPruneSql(opts: { data?: string; log?: (s: string) => void }
   );
   files.push(metaFile);
 
-  log(`flagged ${prunedIds.length} low-quality cards (${keptTotal} kept); wrote ${files.length} SQL chunks`);
+  log(`flagged ${allPrunedIds.length} cards total (${prunedIds.length} to delete${incremental ? ', incremental' : ''}, ${migratePairs.length} duplicate review migrations, ${keptTotal} kept); wrote ${files.length} SQL chunks`);
   log(`reasons: ${JSON.stringify(reasonCounts)}`);
-  return { prunedIds, keptTotal, reasonCounts, files, restoreTriggersFile };
+  return { prunedIds, allPrunedIds, duplicateMap, keptTotal, reasonCounts, files, restoreTriggersFile };
 }
 
-export function pruneLowQuality(opts: { data: string; apply: boolean; d1?: D1Exec; log?: (s: string) => void }): number {
-  const { data, apply, d1 = wrangler, log = console.log } = opts;
-  const { files, keptTotal, restoreTriggersFile } = buildPruneSql({ data, log });
+export function pruneLowQuality(opts: { data: string; apply: boolean; incremental?: boolean; d1?: D1Exec; log?: (s: string) => void }): number {
+  const { data, apply, incremental = false, d1 = wrangler, log = console.log } = opts;
+  const { files, keptTotal, restoreTriggersFile } = buildPruneSql({ data, incremental, log });
   if (!apply) return 0;
 
   let triggersDropped = false;
@@ -231,5 +236,9 @@ export function pruneLowQuality(opts: { data: string; apply: boolean; d1?: D1Exe
 if (import.meta.main) {
   const i = process.argv.indexOf('--data');
   const data = i > 0 ? process.argv[i + 1] : 'data';
-  process.exit(pruneLowQuality({ data, apply: process.argv.includes('--apply') }));
+  process.exit(pruneLowQuality({
+    data,
+    apply: process.argv.includes('--apply'),
+    incremental: process.argv.includes('--incremental'),
+  }));
 }

@@ -27,7 +27,7 @@ export type SprintCardInput = {
   tr: string;
   colloquial: string;
   literal: string;
-  occ: [number, number, number][];
+  occ: ([number, number, number] | [number, number, number, number])[];
   breakdown: BreakdownEntry[] | null;
 };
 
@@ -35,7 +35,7 @@ export type SprintQuestion = {
   id: number;
   mode: SprintMode;
   tr: string;
-  occ: [number, number, number][];
+  occ: ([number, number, number] | [number, number, number, number])[];
   colloquial: string;
   literal: string;
   prompt: string;
