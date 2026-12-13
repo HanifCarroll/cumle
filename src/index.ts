@@ -1,16 +1,18 @@
+// Cloudflare Worker entry point: verifies host and Cloudflare Access JWTs, enforces CSP, and routes /api, /media, and static assets.
 import { Hono } from 'hono';
-import { accessAllowed, isLocal } from './auth';
-import { api } from './api';
-import { media } from './media';
-import type { AppEnv } from './env';
+import { accessAllowed, isLocal } from './worker/auth';
+import { api } from './worker/api';
+import { media } from './worker/media';
+import type { AppEnv } from './worker/env';
 
-const HOST = 'cumle.hanifcarroll.com';
+const DEFAULT_HOST = 'cumle.hanifcarroll.com';
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 
 const app = new Hono<AppEnv>();
 app.use('*', async (c, next) => {
   const url = new URL(c.req.url);
-  if (url.hostname !== HOST && !isLocal(url.hostname)) return c.notFound();
+  const allowedHost = c.env.APP_HOST || DEFAULT_HOST;
+  if (url.hostname !== allowedHost && !isLocal(url.hostname)) return c.notFound();
   if (!(await accessAllowed(c.req.raw, c.env))) return c.json({ error: 'access_required' }, 403);
   if (!['GET', 'HEAD'].includes(c.req.method) && c.req.header('Origin') && c.req.header('Origin') !== url.origin) return c.json({ error: 'invalid_origin' }, 403);
   const maxBody = url.pathname === '/api/chat' ? 64_000 : 10_000;

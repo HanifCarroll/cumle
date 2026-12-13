@@ -1,3 +1,4 @@
+// Standalone clip audio player with verified-audio selection, speed control, and iOS WebKit unlock handling.
 export type MediaMeta = {
   episodes: number[];
   intervalSec: number;

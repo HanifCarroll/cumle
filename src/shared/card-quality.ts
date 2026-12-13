@@ -1,3 +1,4 @@
+// Heuristics identifying low-value subtitle fragments (fillers, stutters, trailing ellipses) for pruning.
 import type { BreakdownEntry } from './grammar';
 import { words } from './words';
 

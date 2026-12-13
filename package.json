@@ -9,7 +9,8 @@
     "check": "bun run typecheck && bun run test && bun run build",
     "dev": "bun run build && wrangler dev --infer-origin-from-routes=false",
     "migrate:production": "wrangler d1 migrations apply cumle --remote",
-    "deploy": "bun run build && wrangler deploy"
+    "deploy": "bun run build && wrangler deploy",
+    "seed:demo": "bun scripts/seed-demo.ts"
   },
   "dependencies": {
     "hono": "4.13.14",

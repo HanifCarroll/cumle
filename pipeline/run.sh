@@ -1,5 +1,5 @@
 #!/bin/bash
-# Pro LaunchAgent com.hanif.cumle-sync (every 6 h): finish any pending translation, upload changed rows, then generate and
+# Scheduled pipeline runner: finish any pending translation, upload changed rows, then generate and
 # upload word breakdowns (breakdown.ts on GPT-6.2 Sol, normal tier, resumable, A1 first; most of a day per run).
 # translate.ts (GPT-6.1 Sol, medium, fast tier) translates never-translated sentences first, then redoes rows from
 # models outside KEEP; it logs the ChatGPT weekly meter but stops only on a provider refusal, so this resumes it later. export.ts keeps under 40k D1 rows a day.

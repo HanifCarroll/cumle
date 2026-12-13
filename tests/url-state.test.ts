@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { hasUrlAppParams, parseUrlState, serializeUrlState, type FilterState, type UrlAppState } from '../src/url-state';
+import { hasUrlAppParams, parseUrlState, serializeUrlState, type FilterState, type UrlAppState } from '../src/client/url-state';
 
 const DEFAULTS: FilterState = {
   levels: ['A1', 'A2'],

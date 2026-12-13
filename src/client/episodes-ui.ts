@@ -1,9 +1,10 @@
-import { GRAMMAR_BY_ID, isGrammarTag, type BreakdownEntry, type GrammarTagId } from './grammar';
+// Episode Reader chronological dialogue controller with inline glosses, audio, and 20-card Pre-Watch Prep.
+import { GRAMMAR_BY_ID, isGrammarTag, type BreakdownEntry, type GrammarTagId } from '../shared/grammar';
 import { pickOcc, spriteFrame, type ClipPlayer, type MediaMeta, type OccTuple } from './media-player';
-import { explain } from './parts';
-import { normalizeLemma } from './vocab';
-import { pieces } from './words';
-import { xraySentence } from './xray';
+import { explain } from '../shared/parts';
+import { normalizeLemma } from '../shared/vocab';
+import { pieces } from '../shared/words';
+import { xraySentence } from '../shared/xray';
 
 export type EpisodeLine = {
   id: number;

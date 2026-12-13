@@ -1,6 +1,6 @@
 // Translates and levels sentences through Pi, checkpointing to data/llm.sqlite.
 // Resumable: never-translated sentences go first, then (with --keep-models) rows from any other model are redone.
-// openai/* runs log the ChatGPT weekly meter but never stop on it (Hanif allows the bonus credits); claude-code/* runs stop
+// openai/* runs log the ChatGPT weekly meter without stopping on it; claude-code/* runs stop
 // at 70% of the Claude weekly meter. Every run stops on a hard provider refusal, and run.sh resumes it 6 hours later.
 // Usage: bun pipeline/translate.ts [--model openai/gpt-6.1-sol] [--thinking medium] [--fast] [--keep-models a,b]
 //          [--episodes 1,2] [--max-batches N] [--concurrency N]

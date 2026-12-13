@@ -1,3 +1,4 @@
+// Rule-based detector assigning 21 reading-only Turkish grammar tags from breakdown parts and surface forms.
 import { explain } from './parts';
 import { words } from './words';
 

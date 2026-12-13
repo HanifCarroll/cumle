@@ -1,3 +1,4 @@
+// Pure ISO BMFF (MP4/M4A) sample-table parser and faststart clip slicer.
 export type Mp4AudioIndex = {
   ftyp: Uint8Array;
   stsd: Uint8Array;

@@ -1,3 +1,4 @@
+// Cloudflare Access RS256 JWT verification with cached JWKS public keys and fail-closed defaults.
 import { createLocalJWKSet, jwtVerify } from 'jose';
 import type { Env } from './env';
 

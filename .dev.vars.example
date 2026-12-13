@@ -1,0 +1,6 @@
+# Local development variables for `bun run dev` (Wrangler). Copy to `.dev.vars` (gitignored).
+DEV_ALLOW_INSECURE=true
+
+# Optional: enable the Ask AI drawer locally with DeepSeek
+# DEEPSEEK_API_KEY=sk-...
+# DEEPSEEK_MODEL=deepseek-flash

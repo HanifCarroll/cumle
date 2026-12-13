@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'bun:test';
 import { Hono } from 'hono';
 import app from '../src/index';
-import { buildTutorSystemPrompt, createChatHandler } from '../src/chat';
-import type { AppEnv, Env } from '../src/env';
+import { buildTutorSystemPrompt, createChatHandler } from '../src/worker/chat';
+import type { AppEnv, Env } from '../src/worker/env';
 
 function testEnv(extra: Partial<Env> = {}): Env {
   return {

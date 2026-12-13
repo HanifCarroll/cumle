@@ -1,3 +1,4 @@
+// R2 HTTP Range audio/sprite streaming and standalone .m4a clip slicing endpoints.
 import { Hono } from 'hono';
 import type { AppEnv } from './env';
 import {

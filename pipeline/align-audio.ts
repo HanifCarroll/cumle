@@ -1,6 +1,6 @@
 // Prepares per-episode subtitle transcripts and runs MMS_FA forced audio alignment via uv + PyTorch.
 // Usage:
-//   bun pipeline/align-audio.ts --episodes 55 [--data data] [--force] [--keep-audio]
+//   bun pipeline/align-audio.ts --episodes 55 [--videos /path/to/subtitles] [--data data] [--force] [--keep-audio]
 //   bun pipeline/align-audio.ts --episodes 1-104 [--data data] [--force] [--refine-existing] [--keep-audio] [--work-dir /tmp/cumle-align]
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -65,7 +65,11 @@ async function main() {
   }
   const fixes = JSON.parse(readFileSync(fixesFile, 'utf8')) as Record<string, string>;
 
-  const videoRoot = join(homedir(), 'Documents/Video/Leyla ile Mecnun');
+  const videoRoot = resolve(arg('--videos') ?? process.env.CUMLE_VIDEO_DIR ?? join(homedir(), 'Documents/Video/Leyla ile Mecnun'));
+  if (!existsSync(videoRoot)) {
+    console.error(`STOPPED: subtitle directory not found: ${videoRoot} (pass --videos <dir> or set CUMLE_VIDEO_DIR)`);
+    process.exit(1);
+  }
   const srts = discoverTrSrts(videoRoot);
 
   const alignedDir = join(dataDir, 'aligned');

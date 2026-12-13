@@ -4,7 +4,7 @@ import {
   computeFrameWindow,
   parseMp4AudioIndex,
   parseMp4Header,
-} from '../src/mp4-clip';
+} from '../src/worker/mp4-clip';
 
 function makeBox(type: string, ...parts: Uint8Array[]): Uint8Array {
   let bodyLen = 0;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { createChatController } from '../src/chat-ui';
+import { createChatController } from '../src/client/chat-ui';
 
 class MockClassList {
   private set = new Set<string>();

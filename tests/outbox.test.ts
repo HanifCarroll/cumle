@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { outbox, type Answer } from '../src/outbox';
+import { outbox, type Answer } from '../src/client/outbox';
 
 // A localStorage stand-in shared by two "tabs".
 function storage(failing = false) {

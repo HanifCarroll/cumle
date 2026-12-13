@@ -1,3 +1,4 @@
+// Concise plain-English Turkish grammar micro-lessons paired with each grammar tag.
 import type { GrammarTagId } from './grammar';
 
 export type LessonExample = { tr: string; mark: string; en: string; why: string };

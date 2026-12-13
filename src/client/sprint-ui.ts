@@ -1,7 +1,8 @@
-import { GRAMMAR_BY_ID, type GrammarTagId } from './grammar';
+// 60-second contrast Sprint drill controller and best-score persistence.
+import { GRAMMAR_BY_ID, type GrammarTagId } from '../shared/grammar';
 import { pickOcc, type ClipPlayer, type MediaMeta } from './media-player';
-import { SPRINT_MODES, type SprintMode, type SprintQuestion } from './sprint';
-import { pieces } from './words';
+import { SPRINT_MODES, type SprintMode, type SprintQuestion } from '../shared/sprint';
+import { pieces } from '../shared/words';
 
 const BEST_KEY = 'cumle.sprint.best';
 const SPRINT_SECONDS = 60;

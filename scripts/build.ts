@@ -3,7 +3,7 @@ import { cpSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } fr
 rmSync('dist', { recursive: true, force: true });
 mkdirSync('dist', { recursive: true });
 cpSync('public', 'dist', { recursive: true });
-const r = await Bun.build({ entrypoints: ['src/client.ts'], outdir: 'dist', naming: 'app.js', minify: true, target: 'browser' });
+const r = await Bun.build({ entrypoints: ['src/client/app.ts'], outdir: 'dist', naming: 'app.js', minify: true, target: 'browser' });
 if (!r.success) { console.error(r.logs); process.exit(1); }
 const css = await Bun.build({ entrypoints: ['public/style.css'], outdir: 'dist', naming: 'style.css', minify: true });
 if (!css.success) { console.error(css.logs); process.exit(1); }

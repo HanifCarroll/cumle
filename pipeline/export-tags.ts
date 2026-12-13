@@ -4,7 +4,7 @@
 //   bun pipeline/export-tags.ts [--data data] --apply   # check sentence_tags exists remotely, clear & upload chunks
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { detectGrammarTags, GRAMMAR_TAG_IDS } from '../src/grammar';
+import { detectGrammarTags, GRAMMAR_TAG_IDS } from '../src/shared/grammar';
 import { loadCorpusFilter } from './corpus-filter';
 import { lit } from './sql';
 

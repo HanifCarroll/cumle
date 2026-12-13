@@ -1,3 +1,4 @@
+// Right-docked Ask AI chat drawer controller with SSE streaming and safe reset on navigation.
 export type ChatTurn = {
   role: 'user' | 'assistant';
   content: string;

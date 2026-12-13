@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
-import { detectGrammarTags, GRAMMAR_TAG_IDS, isGrammarTag, type BreakdownEntry, type GrammarTagId } from '../src/grammar';
-import { LESSONS } from '../src/lessons';
+import { detectGrammarTags, GRAMMAR_TAG_IDS, isGrammarTag, type BreakdownEntry, type GrammarTagId } from '../src/shared/grammar';
+import { LESSONS } from '../src/shared/lessons';
 
 describe('detectGrammarTags', () => {
   it('detects all 16 canonical grammar tags on matching sentences', () => {

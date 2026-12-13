@@ -1,10 +1,13 @@
+// HTTP API routes for metadata, smart i+1 cards, reviews, episodes, sprints, inline edits, and chat.
 import { Hono } from 'hono';
 import { handleChat } from './chat';
 import type { AppEnv } from './env';
-import { detectGrammarTags, isGrammarTag, type BreakdownEntry, type GrammarTagId } from './grammar';
-import { buildSprintQuestion, isSprintMode, SPRINT_MODES, type SprintCardInput, type SprintQuestion } from './sprint';
-import { extractLemmas, normalizeLemma, rankSmartPool, type SmartCandidate } from './vocab';
-import { pieces } from './words';
+import { detectGrammarTags, isGrammarTag, type BreakdownEntry, type GrammarTagId } from '../shared/grammar';
+import { buildSprintQuestion, isSprintMode, SPRINT_MODES, type SprintCardInput, type SprintQuestion } from '../shared/sprint';
+import { extractLemmas, normalizeLemma, rankSmartPool, type SmartCandidate } from '../shared/vocab';
+import { pieces } from '../shared/words';
+
+// == Constants & query helpers ==================================================================
 
 export const LEVELS = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
 export const TYPES = ['statement', 'question', 'imperative', 'exclamation', 'interjection', 'fragment'];
@@ -134,6 +137,8 @@ async function loadRankMap(db: D1Database, lemmas: string[]): Promise<Map<string
 
 export const api = new Hono<AppEnv>();
 api.onError((err, c) => (err instanceof BadRequest || err instanceof SyntaxError ? c.json({ error: 'invalid_request' }, 400) : c.json({ error: 'internal_error' }, 500)));
+
+// == Metadata & study card selection ============================================================
 
 api.get('/meta', async c => {
   const [meta, counts] = await c.env.DB.batch([
@@ -318,6 +323,8 @@ api.get('/cards', async c => {
   return c.json({ cards, due: (dueCount.results[0] as { n: number }).n, total: maxEpNum ? null : matching });
 });
 
+// == Reviews & known vocabulary =================================================================
+
 api.post('/review', async c => {
   const body = await c.req.json<{ id?: unknown; result?: unknown; seen?: unknown }>();
   if (!Number.isSafeInteger(body.id) || (body.result !== 'again' && body.result !== 'known')) throw new BadRequest();
@@ -368,6 +375,8 @@ api.post('/lemma', async c => {
   const kwRes = await db.prepare('SELECT COUNT(*) AS n FROM known_lemmas').first<{ n: number }>();
   return c.json({ lemma, known: body.known, knownWords: kwRes?.n ?? 0 });
 });
+
+// == Episode Reader, Pre-Watch Prep & Sprints ==================================================
 
 api.get('/episode/:ep', async c => {
   const epRaw = c.req.param('ep');
@@ -578,6 +587,8 @@ api.get('/sprint', async c => {
 
   return c.json({ mode: modeRaw, questions });
 });
+
+// == Inline card editing & deletion =============================================================
 
 function parseCardId(raw: string): number {
   if (!/^\d{1,16}$/.test(raw)) throw new BadRequest();

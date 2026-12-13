@@ -3,7 +3,7 @@ import { Miniflare } from 'miniflare';
 import { readdirSync, readFileSync } from 'node:fs';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import app from '../src/index';
-import { parseMp4AudioIndex } from '../src/mp4-clip';
+import { parseMp4AudioIndex } from '../src/worker/mp4-clip';
 import { buildSyntheticM4a } from './mp4-clip.test';
 import { updateBreakdown, upsertSentences } from '../pipeline/sql';
 
@@ -40,6 +40,11 @@ beforeEach(async () => {
 describe('auth fails closed', () => {
   const ui = 'https://cumle.hanifcarroll.com';
   it('rejects unknown hosts', async () => expect((await call('/', {}, local(), 'https://evil.example')).status).toBe(404));
+  it('accepts a configured APP_HOST and rejects other hosts', async () => {
+    const env = { ...local(), APP_HOST: 'flashcards.example.org' };
+    expect((await call('/', {}, env, 'https://flashcards.example.org')).status).toBe(403);
+    expect((await call('/', {}, env, 'https://cumle.hanifcarroll.com')).status).toBe(404);
+  });
   it('returns 403 for API and assets when Access config is missing, even with the dev flag', async () => {
     for (const path of ['/', '/app.js', '/api/meta', '/api/cards']) expect((await call(path, {}, local(), ui)).status).toBe(403);
     expect((await call('/', {}, { DB: db, ASSETS: assets, ACCESS_TEAM_DOMAIN: 'x.cloudflareaccess.com', ACCESS_AUD: '' }, ui)).status).toBe(403);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { xraySentence } from '../src/xray';
+import { xraySentence } from '../src/shared/xray';
 
 describe('xraySentence', () => {
   it('splits roots and endings while preserving Turkish orthography and apostrophes', () => {

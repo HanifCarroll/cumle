@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { buildSprintQuestion } from '../src/sprint';
+import { buildSprintQuestion } from '../src/shared/sprint';
 
 describe('buildSprintQuestion', () => {
   it('builds cant-vs-not questions for cant-eme and plain negation', () => {

@@ -1,3 +1,4 @@
+// Ending X-Ray helper highlighting stems and suffixes inline across a sentence.
 import { isGrammarTag, type BreakdownEntry, type GrammarTagId } from './grammar';
 import { explain } from './parts';
 import { pieces } from './words';

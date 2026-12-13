@@ -1,3 +1,4 @@
+// Canonical Turkish sentence deduplication preserving enclitic focus and circumflex minimal pairs.
 export type DedupeCandidate = {
   id: number;
   tr: string;

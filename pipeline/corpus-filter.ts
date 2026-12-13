@@ -1,9 +1,9 @@
 import { Database } from 'bun:sqlite';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { lowQualityReason } from '../src/card-quality';
-import { findDuplicatePruneMap } from '../src/dedupe';
-import type { BreakdownEntry } from '../src/grammar';
+import { lowQualityReason } from '../src/shared/card-quality';
+import { findDuplicatePruneMap } from '../src/shared/dedupe';
+import type { BreakdownEntry } from '../src/shared/grammar';
 
 export type CorpusSentence = {
   id: number;

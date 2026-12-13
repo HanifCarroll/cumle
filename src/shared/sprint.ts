@@ -1,3 +1,4 @@
+// Question generator for 60-second Turkish grammar contrast sprints.
 import { detectGrammarTags, GRAMMAR_BY_ID, type BreakdownEntry, type GrammarTagId } from './grammar';
 import { explain } from './parts';
 import { xraySentence } from './xray';

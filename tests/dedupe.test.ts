@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildPruneSql, pruneLowQuality, type D1Exec } from '../pipeline/prune-low-quality';
-import { canonicalDedupeKey, findDuplicatePruneMap } from '../src/dedupe';
+import { canonicalDedupeKey, findDuplicatePruneMap } from '../src/shared/dedupe';
 
 describe('canonicalDedupeKey and findDuplicatePruneMap', () => {
   it('folds punctuation, smart apostrophes, non-contrastive circumflexes, and word order', () => {

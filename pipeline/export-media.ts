@@ -1,10 +1,10 @@
-// Encodes Leyla ile Mecnun episode videos into compact 36k mono AAC .m4a + 10x10 WebP scene sprite sheets,
+// Encodes episode videos into compact 36k mono AAC .m4a + 10x10 WebP scene sprite sheets,
 // uploads them to R2 bucket cumle-media, and records available episodes in D1 meta ('media').
-// Usage: bun run pipeline/export-media.ts --episodes 62-70,1-10 [--concurrency 3] [--force]
+// Usage: bun run pipeline/export-media.ts --episodes 1-10 [--videos /path/to/videos] [--remote-ssh host] [--concurrency 2] [--force]
 import { mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
-const PRO_ROOT = join(process.env.HOME ?? '', 'Documents/Video/Leyla ile Mecnun');
+const DEFAULT_VIDEO_DIR = join(process.env.HOME ?? '', 'Documents/Video/Leyla ile Mecnun');
 const WORK_DIR = '/tmp/cumle-media-work';
 const BUCKET = 'cumle-media';
 const log = (m: string) => console.log(`[export-media] ${m}`);
@@ -34,11 +34,11 @@ function parseEpisodeSpec(spec: string): number[] {
   return [...out].sort((a, b) => a - b);
 }
 
-function discoverProVideos(): Map<number, string> {
+function discoverLocalVideos(videoRoot: string): Map<number, string> {
   const map = new Map<number, string>();
   try {
-    for (const season of readdirSync(PRO_ROOT)) {
-      const dir = join(PRO_ROOT, season);
+    for (const season of readdirSync(videoRoot)) {
+      const dir = join(videoRoot, season);
       if (!statSync(dir).isDirectory()) continue;
       for (const f of readdirSync(dir)) {
         if (!f.endsWith('.webm')) continue;
@@ -50,9 +50,9 @@ function discoverProVideos(): Map<number, string> {
   return map;
 }
 
-function discoverAirVideos(): Map<number, string> {
+function discoverRemoteVideos(sshHost: string): Map<number, string> {
   const map = new Map<number, string>();
-  const r = Bun.spawnSync(['ssh', '-o', 'BatchMode=yes', 'air', 'find ~/Movies -maxdepth 3 -name "*.webm" 2>/dev/null'], { stdout: 'pipe', stderr: 'pipe' });
+  const r = Bun.spawnSync(['ssh', '-o', 'BatchMode=yes', sshHost, 'find ~/Movies -maxdepth 3 -name "*.webm" 2>/dev/null'], { stdout: 'pipe', stderr: 'pipe' });
   if (r.exitCode !== 0) return map;
   for (const line of r.stdout.toString().split('\n').map(s => s.trim()).filter(Boolean)) {
     const base = line.split('/').pop() ?? '';
@@ -114,22 +114,22 @@ async function putObject(key: string, filePath: string, contentType: string): Pr
   throw new Error(`R2 upload failed for ${key}: ${lastErr}`);
 }
 
-async function processEpisode(ep: number, proPath: string | undefined, airPath: string | undefined): Promise<boolean> {
+async function processEpisode(ep: number, localPath: string | undefined, remotePath: string | undefined, remoteSsh: string | undefined): Promise<boolean> {
   const padEp = String(ep).padStart(3, '0');
   const epDir = join(WORK_DIR, `ep${padEp}`);
   rmSync(epDir, { recursive: true, force: true });
   mkdirSync(epDir, { recursive: true });
 
-  let src = proPath;
+  let src = localPath;
   let copiedTemp = false;
   try {
     if (!src) {
-      if (!airPath) { log(`ep ${ep}: no video found on Pro or Air, skipping`); return false; }
+      if (!remotePath || !remoteSsh) { log(`ep ${ep}: no local video found, skipping`); return false; }
       src = join(epDir, `src-${padEp}.webm`);
       copiedTemp = true;
-      log(`ep ${ep}: copying from air...`);
-      const quoted = "'" + airPath.replace(/'/g, "'\\''") + "'";
-      const proc = Bun.spawn(['ssh', '-o', 'BatchMode=yes', 'air', `cat ${quoted}`], {
+      log(`ep ${ep}: copying from ${remoteSsh}...`);
+      const quoted = "'" + remotePath.replace(/'/g, "'\\''") + "'";
+      const proc = Bun.spawn(['ssh', '-o', 'BatchMode=yes', remoteSsh, `cat ${quoted}`], {
         stdout: Bun.file(src),
         stderr: 'pipe',
         env: { ...process.env, CI: '1' },
@@ -188,7 +188,11 @@ async function processEpisode(ep: number, proPath: string | undefined, airPath: 
 async function main() {
   const epIdx = process.argv.indexOf('--episodes');
   const concIdx = process.argv.indexOf('--concurrency');
-  const epSpec = epIdx > 0 ? process.argv[epIdx + 1] : '62-70,1-10';
+  const vidIdx = process.argv.indexOf('--videos');
+  const sshIdx = process.argv.indexOf('--remote-ssh');
+  const videoRoot = (vidIdx > 0 ? process.argv[vidIdx + 1] : undefined) ?? process.env.CUMLE_VIDEO_DIR ?? DEFAULT_VIDEO_DIR;
+  const remoteSsh = (sshIdx > 0 ? process.argv[sshIdx + 1] : undefined) ?? process.env.CUMLE_REMOTE_VIDEO_SSH;
+  const epSpec = epIdx > 0 ? process.argv[epIdx + 1] : '1-10';
   const concurrency = Math.max(1, Math.min(4, concIdx > 0 ? Number(process.argv[concIdx + 1]) || 2 : 2));
   const force = process.argv.includes('--force');
 
@@ -199,10 +203,10 @@ async function main() {
   log(`requested=${requested.length}, already_uploaded=${doneSet.size}, todo=${todo.length}, concurrency=${concurrency}`);
   if (!todo.length) return 0;
 
-  const proVideos = discoverProVideos();
-  const needAir = todo.some(e => !proVideos.has(e));
-  const airVideos = needAir ? discoverAirVideos() : new Map<number, string>();
-  log(`sources: pro=${proVideos.size}, air=${airVideos.size}`);
+  const localVideos = discoverLocalVideos(videoRoot);
+  const needRemote = Boolean(remoteSsh) && todo.some(e => !localVideos.has(e));
+  const remoteVideos = needRemote && remoteSsh ? discoverRemoteVideos(remoteSsh) : new Map<number, string>();
+  log(`sources: local=${localVideos.size}, remote=${remoteVideos.size}`);
 
   mkdirSync(WORK_DIR, { recursive: true });
   let cursor = 0;
@@ -217,7 +221,7 @@ async function main() {
     while (cursor < todo.length) {
       const ep = todo[cursor++];
       try {
-        const ok = await processEpisode(ep, proVideos.get(ep), airVideos.get(ep));
+        const ok = await processEpisode(ep, localVideos.get(ep), remoteVideos.get(ep), remoteSsh);
         if (ok) {
           doneSet.add(ep);
           await flushMeta();

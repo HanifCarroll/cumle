@@ -2,16 +2,16 @@
 // plus real show audio & frames, i+1 ordering, Episode Reader & Prep, Ending X-Ray, 60s Sprints, and grammar lessons.
 import { createChatController, type ChatContextPayload } from './chat-ui';
 import { createEpisodesController } from './episodes-ui';
-import { GRAMMAR_BY_ID, GRAMMAR_TAGS, isGrammarTag, type GrammarGroup, type GrammarTagId } from './grammar';
-import { LESSONS } from './lessons';
+import { GRAMMAR_BY_ID, GRAMMAR_TAGS, isGrammarTag, type GrammarGroup, type GrammarTagId } from '../shared/grammar';
+import { LESSONS } from '../shared/lessons';
 import { createClipPlayer, pickOcc, spriteFrame, type MediaMeta, type OccTuple } from './media-player';
 import { outbox, type Answer } from './outbox';
-import { explain } from './parts';
+import { explain } from '../shared/parts';
 import { hasUrlAppParams, parseUrlState, serializeUrlState, type FilterState, type ViewName } from './url-state';
 import { createSprintController } from './sprint-ui';
-import { extractLemmas, normalizeLemma } from './vocab';
-import { pieces, type Piece } from './words';
-import { xraySentence } from './xray';
+import { extractLemmas, normalizeLemma } from '../shared/vocab';
+import { pieces, type Piece } from '../shared/words';
+import { xraySentence } from '../shared/xray';
 
 type Entry = { w: string; base?: string; meaning?: string; parts?: string };
 type Card = {
@@ -40,6 +40,8 @@ type Meta = {
   knownWords?: number;
 };
 type Filters = FilterState;
+
+// == State, storage & DOM helpers ===============================================================
 
 const LEVELS = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
 const TYPES = ['statement', 'question', 'imperative', 'exclamation', 'interjection', 'fragment'];
@@ -123,6 +125,8 @@ const player = createClipPlayer(() => {
   else if (view === 'episodes') episodesCtrl?.rerender();
   else if (view === 'sprint') sprintCtrl?.rerender();
 });
+
+// == Review sync outbox & card queue ============================================================
 
 function syncStatus(failing = false) {
   $('sync').textContent = failing ? `Not saved yet: ${pending.length} ${pending.length === 1 ? 'answer' : 'answers'}. Retrying…` : dropped ? `${dropped} ${dropped === 1 ? 'answer' : 'answers'} couldn't be saved.` : '';
@@ -374,6 +378,8 @@ async function toggleLemma(lemma: string, known: boolean) {
     }
   } catch { /* optimistic update stays */ }
 }
+
+// == Flashcard rendering, word cards & inline edit ===============================================
 
 function activeFilterChips(): { key: string; label: string; accent?: boolean }[] {
   const chips: { key: string; label: string; accent?: boolean }[] = [];
@@ -791,6 +797,8 @@ async function deleteCurrentCard() {
 }
 
 // ---- Lessons & Drawer ----
+// == Views, grammar lessons & filter drawer =====================================================
+
 function highlightMark(tr: string, mark: string): string {
   const idx = tr.indexOf(mark);
   if (idx < 0 || !mark) return esc(tr);
@@ -1022,6 +1030,8 @@ function playCurrentCard(rate = 1) {
   const id = `${rate < 1 ? 'card-slow' : 'card'}-${c.id}-${occ[0]}-${occ[1]}`;
   void player.play(id, occ[0], occ[1], occ[2], rate);
 }
+
+// == Ask AI context & application bootstrap =====================================================
 
 function getScreenContext(): ChatContextPayload {
   if (view === 'episodes') return episodesCtrl.getContext();

@@ -4,7 +4,7 @@
 //   bun pipeline/prune-low-quality.ts [--data data] [--incremental] --apply  # apply to remote D1, update meta, verify invariants
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { detectGrammarTags, GRAMMAR_TAG_IDS } from '../src/grammar';
+import { detectGrammarTags, GRAMMAR_TAG_IDS } from '../src/shared/grammar';
 import { loadCorpusFilter } from './corpus-filter';
 import { lit } from './sql';
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { explain } from '../src/parts';
+import { explain } from '../src/shared/parts';
 
 // Synthetic entries only, in the shapes the breakdown model writes.
 const cut = (word: string, parts: string, base = '') => {

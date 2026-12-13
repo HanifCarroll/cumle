@@ -105,6 +105,8 @@ describe('extract.ts', () => {
       expect(missing.stderr.toString()).toContain('tr-fixes.json is missing');
       expect(readFileSync(join(dir, 'out/sentences.jsonl'), 'utf8')).toBe('old');
       expect(readFileSync(join(dir, 'out/en-cues.json'), 'utf8')).toBe('old');
+      // Passing --allow-missing-fixes works for a fresh corpus without tr-fixes.json.
+      expect(run('--out', 'out-fresh', '--allow-missing-fixes').exitCode).toBe(0);
       // The fixes come from --data, not from the cwd.
       const p = run('--out', 'out', '--data', 'data');
       expect(p.exitCode).toBe(0);

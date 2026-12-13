@@ -1,3 +1,4 @@
+// Turkish lemma normalization, i+1 smart card scoring, and diversity round-robin ranking.
 import type { BreakdownEntry } from './grammar';
 
 export function normalizeLemma(raw: string): string {

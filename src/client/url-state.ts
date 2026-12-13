@@ -1,4 +1,5 @@
-import { isGrammarTag, type GrammarTagId } from './grammar';
+// Bidirectional sync between active view, filters, reader state, and URL query parameters.
+import { isGrammarTag, type GrammarTagId } from '../shared/grammar';
 
 export type ViewName = 'cards' | 'episodes' | 'sprint' | 'lessons';
 export type GlossMode = 'unknown' | 'all' | 'off';

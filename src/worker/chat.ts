@@ -1,3 +1,4 @@
+// DeepSeek SSE tutor handler receiving invisible structured screen context from all four UI views.
 import type { Context } from 'hono';
 import type { AppEnv } from './env';
 

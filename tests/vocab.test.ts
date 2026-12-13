@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { extractLemmas, normalizeLemma, rankSmartPool, scoreSmartCard } from '../src/vocab';
+import { extractLemmas, normalizeLemma, rankSmartPool, scoreSmartCard } from '../src/shared/vocab';
 
 describe('vocab normalization & extraction', () => {
   it('lowercases in Turkish locale and strips apostrophes/punctuation', () => {

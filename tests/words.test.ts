@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { pieces, words } from '../src/words';
+import { pieces, words } from '../src/shared/words';
 import { written } from '../pipeline/words';
 
 // Synthetic sentences only. The rule must match the breakdown pipeline's (pipeline/words.ts): entry i belongs to word i.

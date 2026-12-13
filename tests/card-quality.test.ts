@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildPruneSql, pruneLowQuality, type D1Exec } from '../pipeline/prune-low-quality';
-import { isLowQualityCard, lowQualityReason } from '../src/card-quality';
+import { isLowQualityCard, lowQualityReason } from '../src/shared/card-quality';
 
 describe('lowQualityReason / isLowQualityCard', () => {
   it('flags the screenshot noise cards and all low-quality patterns', () => {

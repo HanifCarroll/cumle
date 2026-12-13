@@ -2,7 +2,7 @@
 // Usage: bun run pipeline/export-index.ts [--apply | --local] [--data data]
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { extractLemmas } from '../src/vocab';
+import { extractLemmas } from '../src/shared/vocab';
 import { loadCorpusFilter } from './corpus-filter';
 import { applyAlignedOcc, loadAlignedOverrides } from './export-aligned';
 

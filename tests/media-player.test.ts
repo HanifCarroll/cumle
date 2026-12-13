@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { clipUrl, createClipPlayer, isVerifiedOcc, pickOcc, type AudioLike } from '../src/media-player';
+import { clipUrl, createClipPlayer, isVerifiedOcc, pickOcc, type AudioLike } from '../src/client/media-player';
 
 type ListenerEntry = { fn: () => void; once: boolean };
 
